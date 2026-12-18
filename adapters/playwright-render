@@ -171,7 +171,7 @@ async def launch_chromium(manager, proxy_server: str | None) -> Browser:
 
 def classify(text: str) -> str:
     compact = " ".join(text.split())
-    if CHALLENGE.search(compact):
+    if len(compact) < 4_000 and CHALLENGE.search(compact):
         return "bot-challenge"
     if len(compact) < 3_000 and LOGIN.search(compact):
         return "login-wall"
@@ -333,6 +333,20 @@ async def bounded_render(args: argparse.Namespace) -> None:
     await asyncio.wait_for(render(args), timeout=60)
 
 
+def exit_code_for_error(error: Exception) -> int:
+    if isinstance(error, ValueError):
+        return 64
+    message = str(error)
+    if (
+        isinstance(error, (PermissionError, FileNotFoundError, ImportError))
+        or "Chromium is unavailable" in message
+        or "Operation not permitted" in message
+        or needs_single_process_retry(error)
+    ):
+        return 69
+    return 65
+
+
 def main() -> None:
     args = arguments()
     if args.version:
@@ -342,7 +356,7 @@ def main() -> None:
         asyncio.run(bounded_render(args))
     except Exception as error:
         print(str(error), file=sys.stderr)
-        raise SystemExit(65) from error
+        raise SystemExit(exit_code_for_error(error)) from error
 
 
 if __name__ == "__main__":

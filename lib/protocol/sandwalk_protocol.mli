@@ -167,8 +167,13 @@ module Finding_review : sig
   type error =
     | Invalid_review
     | Unsupported_protocol
+    | Invalid_verdict of string
+    | Empty_summary
+    | Missing_or_invalid_field of string
+    | Invalid_reviewed_visuals
   [@@deriving sexp_of]
 
+  val error_message : error -> string
   val decode : Yojson.Safe.t -> (t, error) Result.t
   val verdict : t -> verdict
   val verdict_to_string : verdict -> string

@@ -46,7 +46,11 @@ fi
 
 printf '%s' "$raw" | jq -c \
   --argjson limit "$limit" \
-  '{
+  'def trunc_bytes($n):
+    if utf8bytelength <= $n then .
+    else .[0:$n] | until(utf8bytelength <= $n; .[0:-1])
+    end;
+  {
     protocol: "sandwalk.search-results.v1",
     adapter: {
       name: "ddgr",
@@ -56,9 +60,9 @@ printf '%s' "$raw" | jq -c \
       (if type == "array" then . else [] end)
       | .[0:$limit]
       | map({
-          url: ((.url // "") | tostring | .[0:2048]),
-          title: ((.title // "") | tostring | .[0:500]),
-          snippet: ((.abstract // .snippet // "") | tostring | .[0:1000])
+          url: ((.url // "") | tostring | trunc_bytes(2048)),
+          title: ((.title // "") | tostring | trunc_bytes(500)),
+          snippet: ((.abstract // .snippet // "") | tostring | trunc_bytes(1000))
         })
       | map(select(.url | test("^https?://")))
     )

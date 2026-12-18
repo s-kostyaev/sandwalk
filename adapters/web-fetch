@@ -21,21 +21,41 @@ browser_attempt="$output_directory/.browser-attempt"
 mkdir "$curl_attempt"
 curl_request=$(printf '%s' "$request" | jq --arg output "$curl_attempt" '.output_directory = $output')
 curl_error="$output_directory/.curl-error"
+browser_error="$output_directory/.browser-error"
 fallback_reason=
+curl_succeeded=0
+
+publish_curl_result() {
+  rm -f "$curl_error" "$browser_error" "$output_directory/.curl-result" "$output_directory/.browser-result"
+  rm -rf "$browser_attempt"
+  for artifact in "$curl_attempt"/*; do mv "$artifact" "$output_directory/"; done
+  rmdir "$curl_attempt" 2>/dev/null || true
+  jq -nc --arg protocol "sandwalk.fetch-result.v1" \
+    --arg manifest "$output_directory/manifest.json" \
+    '{protocol: $protocol, manifest: $manifest}'
+  exit 0
+}
 
 if printf '%s' "$curl_request" | sandwalk-fetch-curl-pandoc >"$output_directory/.curl-result" 2>"$curl_error"
 then
+  curl_succeeded=1
   document=$(jq -r '.artifacts.document // "document.md"' "$curl_attempt/manifest.json")
   media_type=$(jq -r '.document_media_type // "text/markdown"' "$curl_attempt/manifest.json")
   document_bytes=$(wc -c <"$curl_attempt/$document" | tr -d ' ')
   if [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 4000 ] &&
-     grep -Eiq 'captcha|verify (that )?you are (a )?human|automated process|unusual traffic|access denied|request (was )?blocked|security challenge|checking your browser|just a moment' \
-       "$curl_attempt/$document" "$curl_attempt/original" 2>/dev/null
+     (grep -Eiq 'captcha|verify (that )?you are (a )?human|automated process|unusual traffic|access denied|request (was )?blocked|security challenge|checking your browser|just a moment' \
+        "$curl_attempt/$document" 2>/dev/null ||
+      ([ "$document_bytes" -lt 400 ] &&
+       grep -Eiq 'captcha|verify (that )?you are (a )?human|automated process|unusual traffic|access denied|request (was )?blocked|security challenge|checking your browser|just a moment' \
+         "$curl_attempt/original" 2>/dev/null))
   then
     fallback_reason=bot-challenge
   elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 4000 ] &&
-       grep -Eiq 'enable javascript|javascript (is )?(required|disabled)|turn on javascript' \
-         "$curl_attempt/$document" "$curl_attempt/original" 2>/dev/null
+       (grep -Eiq 'enable javascript|javascript (is )?(required|disabled)|turn on javascript' \
+          "$curl_attempt/$document" 2>/dev/null ||
+        ([ "$document_bytes" -lt 400 ] &&
+         grep -Eiq 'enable javascript|javascript (is )?(required|disabled)|turn on javascript' \
+           "$curl_attempt/original" 2>/dev/null))
   then
     fallback_reason=javascript-required
   elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 2000 ] &&
@@ -43,20 +63,21 @@ then
          "$curl_attempt/original" 2>/dev/null
   then
     fallback_reason=html-application-shell
-  elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 2000 ] &&
+  elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 400 ] &&
        grep -Eiq '<(script|noscript)|id=.?(root|app|__next)' "$curl_attempt/original" 2>/dev/null
   then
     fallback_reason=html-application-shell
   else
-    rm -f "$curl_error" "$output_directory/.curl-result"
-    for artifact in "$curl_attempt"/*; do mv "$artifact" "$output_directory/"; done
-    rmdir "$curl_attempt" "$browser_attempt" 2>/dev/null || true
-    jq -nc --arg protocol "sandwalk.fetch-result.v1" \
-      --arg manifest "$output_directory/manifest.json" \
-      '{protocol: $protocol, manifest: $manifest}'
-    exit 0
+    publish_curl_result
   fi
 else
+  curl_status=$?
+  case "$curl_status" in
+    64|66|69|78|126|127)
+      [ -s "$curl_error" ] && cat "$curl_error" >&2
+      exit "$curl_status"
+      ;;
+  esac
   content_type=$(sed -nE 's/^[Cc]ontent-[Tt]ype:[[:space:]]*([^[:space:];]+).*/\1/p' "$curl_attempt/headers.txt" 2>/dev/null | tail -n 1)
   case "$content_type" in
     application/pdf) cat "$curl_error" >&2; exit 65 ;;
@@ -69,10 +90,24 @@ fi
 
 mkdir "$browser_attempt"
 browser_request=$(printf '%s' "$request" | jq --arg output "$browser_attempt" '.output_directory = $output')
-if ! printf '%s' "$browser_request" | sandwalk-fetch-playwright >"$output_directory/.browser-result"
+if ! printf '%s' "$browser_request" | sandwalk-fetch-playwright >"$output_directory/.browser-result" 2>"$browser_error"
 then
+  browser_status=$?
+  if [ "$curl_succeeded" -eq 1 ] && [ "$fallback_reason" = html-application-shell ]; then
+    case "$browser_status" in
+      69|126|127)
+        publish_curl_result
+        ;;
+    esac
+  fi
+  if [ -s "$curl_error" ]; then
+    printf 'primary curl-pandoc: %s\n' "$(tr '\n' ' ' <"$curl_error" | sed 's/[[:space:]]*$//')" >&2
+  fi
+  if [ -s "$browser_error" ]; then
+    printf 'fallback playwright: %s\n' "$(tr '\n' ' ' <"$browser_error" | sed 's/[[:space:]]*$//')" >&2
+  fi
   rm -f "$output_directory/.browser-result"
-  exit 65
+  exit "$browser_status"
 fi
 
 for artifact in "$browser_attempt"/*; do mv "$artifact" "$output_directory/"; done
@@ -82,7 +117,7 @@ jq --arg reason "$fallback_reason" \
   "$output_directory/manifest.json" >"$output_directory/manifest.json.tmp"
 mv "$output_directory/manifest.json.tmp" "$output_directory/manifest.json"
 rm -rf "$curl_attempt"
-rm -f "$curl_error" "$output_directory/.curl-result" "$output_directory/.browser-result"
+rm -f "$curl_error" "$browser_error" "$output_directory/.curl-result" "$output_directory/.browser-result"
 jq -nc --arg protocol "sandwalk.fetch-result.v1" \
   --arg manifest "$output_directory/manifest.json" \
   '{protocol: $protocol, manifest: $manifest}'

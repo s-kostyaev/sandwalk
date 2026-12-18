@@ -2,14 +2,13 @@
 
 ## Start here
 
-Read `DESIGN.md` before changing architecture, public commands, identifiers,
-state transitions, persistence, adapters, logging, hints, or skill behavior.
-It is the canonical design document.
-
-The current implementation is only a scaffold. Continue with the "Initial
-vertical slice" described at the end of `DESIGN.md`. Do not implement network
-adapters before workspace state, migrations, audit logging, claims, and recovery
-are working.
+- Read [DESIGN.md](DESIGN.md) before changing architecture, public commands,
+  identifiers, state transitions, persistence, adapters, logging, hints, or
+  skill behavior. It is the canonical design document.
+- Read [skills/deep-research/SKILL.md](skills/deep-research/SKILL.md) (and
+  [skills/deep-research/references/commands.md](skills/deep-research/references/commands.md))
+  when changing CLI commands, work-packet fields, review gates, adapter
+  defaults, or agent research workflows so the bundled skill stays synchronized.
 
 ## Build and test
 
@@ -30,13 +29,14 @@ completed stage as uncommitted changes.
 
 ## Source map
 
-- `lib/core/`: pure domain types, FSM, and invariants.
-- `lib/protocol/`: versioned JSON protocols and agent response envelopes.
-- `lib/store/`: SQLite migrations and transactions.
-- `lib/runtime/`: Async processes, timeouts, locks, and filesystem operations.
-- `bin/`: public command-line interface.
-
-`lib/store/` and `lib/runtime/` are planned but do not exist yet.
+- `lib/core/`: pure domain types, FSM, UTF-8 helpers, and report/citation invariants.
+- `lib/protocol/`: versioned JSON protocols, review decoders, and agent response envelopes.
+- `lib/store/`: SQLite schema migrations (v1–v27) and atomic `BEGIN IMMEDIATE` transactions.
+- `lib/runtime/`: Async adapter process runner, timeouts, locks, SHA-256 digests, and atomic filesystem writes.
+- `bin/`: public CLI, work-packet synthesis/apply, and error explanations.
+- `adapters/`: external search, fetch, normalizer, index, visual, and PDF export adapters.
+- `skills/deep-research/`: bundled agent research skill and command reference.
+- `test/`: Cram end-to-end tests (`test/*.t`), fake adapters (`test/fakes/`), and fixture builder (`test/inspect_workspace.ml`).
 
 ## Engineering constraints
 
@@ -45,15 +45,16 @@ completed stage as uncommitted changes.
 - Keep `sandwalk_core` independent of Async, SQLite, clocks, randomness, and
   the filesystem.
 - Inject clocks and identifier generators.
-- Represent domain failures as typed errors. Render concise messages only at
-  the CLI boundary.
+- Represent domain failures as typed errors. Render concise, domain-classified
+  messages (contract, environment/sandbox, stale-index, target, timeout,
+  protocol) at the CLI boundary.
 - Keep agent-facing JSON bounded and include at most one `next` command.
 - Never invoke an LLM from Sandwalk.
 - Keep external adapter communication on the versioned JSON protocol.
 - Do not edit `sandwalk.opam`; Dune generates it from `dune-project`.
-- Add expect tests for public command output and property tests for invariants.
+- Add cram/expect tests for public command output and property/unit tests for invariants.
 
 ## Documentation
 
-Update `DESIGN.md` when an architectural decision changes. Avoid duplicating its
-content in additional design documents.
+Update [DESIGN.md](DESIGN.md) when an architectural decision changes. Avoid
+duplicating its content in additional design documents.

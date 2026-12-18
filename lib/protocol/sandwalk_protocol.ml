@@ -730,12 +730,40 @@ module Finding_review = struct
   type error =
     | Invalid_review
     | Unsupported_protocol
+    | Invalid_verdict of string
+    | Empty_summary
+    | Missing_or_invalid_field of string
+    | Invalid_reviewed_visuals
   [@@deriving sexp_of]
+
+  let error_message = function
+    | Unsupported_protocol ->
+      "Finding review protocol must be \"sandwalk.finding-review.v1\" or \
+       \"sandwalk.finding-review.v2\"."
+    | Invalid_verdict value ->
+      sprintf
+        "Finding review has invalid verdict %S; allowed values are supported, \
+         partially-supported, unsupported, or contradicted."
+        value
+    | Empty_summary ->
+      "Finding review must include a non-empty summary of at most 4000 bytes."
+    | Missing_or_invalid_field name ->
+      sprintf
+        "Finding review must include a string field %S of at most 4000 bytes."
+        name
+    | Invalid_reviewed_visuals ->
+      "Finding review v2 must include reviewed_visuals as a list of unique \
+       visual_<32-hex> identifiers."
+    | Invalid_review ->
+      "Finding review JSON is invalid or unsupported. Expected protocol \
+       \"sandwalk.finding-review.v1\" (or v2 with reviewed_visuals), verdict, \
+       summary, source_quality, conflicts, and qualifications."
+  ;;
 
   let bounded_string fields name =
     match List.Assoc.find fields name ~equal:String.equal with
-    | Some (`String value) when String.length value <= 4_000 -> Some value
-    | Some _ | None -> None
+    | Some (`String value) when String.length value <= 4_000 -> Ok value
+    | Some _ | None -> Error (Missing_or_invalid_field name)
   ;;
 
   let verdict_of_string = function
@@ -773,10 +801,10 @@ module Finding_review = struct
       then (
         let values = List.filter_map values ~f:Fn.id in
         if List.contains_dup values ~compare:String.compare
-        then None
-        else Some values)
-      else None
-    | Some _ | None -> None
+        then Error Invalid_reviewed_visuals
+        else Ok values)
+      else Error Invalid_reviewed_visuals
+    | Some _ | None -> Error Invalid_reviewed_visuals
   ;;
 
   let decode = function
@@ -785,32 +813,35 @@ module Finding_review = struct
        | Some (`String protocol)
          when String.equal protocol "sandwalk.finding-review.v1"
               || String.equal protocol "sandwalk.finding-review.v2" ->
-         let open Option.Let_syntax in
-         let parsed =
-           let%bind verdict_text = bounded_string fields "verdict" in
-           let%bind verdict = verdict_of_string verdict_text in
-           let%bind summary = bounded_string fields "summary" in
-           let%bind source_quality = bounded_string fields "source_quality" in
-           let%bind conflicts = bounded_string fields "conflicts" in
-           let%bind qualifications = bounded_string fields "qualifications" in
-           let%bind reviewed_visuals =
-             if String.equal protocol "sandwalk.finding-review.v1"
-             then Some []
-             else reviewed_visuals fields
-           in
-           if String.is_empty (String.strip summary)
-           then None
-           else
-             Some
-               { verdict
-               ; summary
-               ; source_quality
-               ; conflicts
-               ; qualifications
-               ; reviewed_visuals
-               }
+         let open Result.Let_syntax in
+         let%bind verdict_text = bounded_string fields "verdict" in
+         let%bind verdict =
+           match verdict_of_string verdict_text with
+           | Some verdict -> Ok verdict
+           | None -> Error (Invalid_verdict verdict_text)
          in
-         Result.of_option parsed ~error:Invalid_review
+         let%bind summary = bounded_string fields "summary" in
+         let%bind () =
+           if String.is_empty (String.strip summary)
+           then Error Empty_summary
+           else Ok ()
+         in
+         let%bind source_quality = bounded_string fields "source_quality" in
+         let%bind conflicts = bounded_string fields "conflicts" in
+         let%bind qualifications = bounded_string fields "qualifications" in
+         let%bind reviewed_visuals =
+           if String.equal protocol "sandwalk.finding-review.v1"
+           then Ok []
+           else reviewed_visuals fields
+         in
+         Ok
+           { verdict
+           ; summary
+           ; source_quality
+           ; conflicts
+           ; qualifications
+           ; reviewed_visuals
+           }
        | Some (`String _) -> Error Unsupported_protocol
        | Some _ | None -> Error Invalid_review)
     | _ -> Error Invalid_review
