@@ -994,7 +994,39 @@ module Report_review = struct
     | Unsupported_protocol
     | Too_many_blocks
     | Duplicate_ordinal
+    | Invalid_verdict of int * string
+    | Invalid_md5 of int
+    | Empty_summary of int
   [@@deriving sexp_of]
+
+  let error_message = function
+    | Unsupported_protocol ->
+      "Report review protocol must be \"sandwalk.report-review.v1\"."
+    | Too_many_blocks -> "Report review exceeds the maximum of 256 blocks."
+    | Duplicate_ordinal -> "Report review contains duplicate block ordinals."
+    | Invalid_verdict (ordinal, value) ->
+      sprintf
+        "Report review block %d has invalid verdict %S; allowed values are \
+         supported, partially-supported, unsupported, or contradicted."
+        ordinal
+        value
+    | Invalid_md5 ordinal ->
+      sprintf
+        "Report review block %d must include a 32-character lowercase hex \
+         block_md5 copied from current.json."
+        ordinal
+    | Empty_summary ordinal ->
+      sprintf
+        "Report review block %d must include a non-empty summary of at most \
+         4000 bytes."
+        ordinal
+    | Invalid_review ->
+      "Report review JSON is invalid or unsupported. Expected protocol \
+       \"sandwalk.report-review.v1\", positive integer report_revision, and a \
+       blocks array with ordinal, block_md5, verdict (supported | \
+       partially-supported | unsupported | contradicted), and non-empty \
+       summary."
+  ;;
 
   let md5 value =
     String.length value = 32
@@ -1005,32 +1037,35 @@ module Report_review = struct
 
   let block = function
     | `Assoc fields ->
-      let open Option.Let_syntax in
+      let open Result.Let_syntax in
       let%bind ordinal =
         match List.Assoc.find fields "ordinal" ~equal:String.equal with
-        | Some (`Int value) when value >= 1 -> Some value
-        | _ -> None
+        | Some (`Int value) when value >= 1 -> Ok value
+        | _ -> Error Invalid_review
       in
       let%bind block_md5 =
         match List.Assoc.find fields "block_md5" ~equal:String.equal with
-        | Some (`String value) when md5 value -> Some value
-        | _ -> None
+        | Some (`String value) when md5 value -> Ok value
+        | _ -> Error (Invalid_md5 ordinal)
       in
       let%bind verdict =
         match List.Assoc.find fields "verdict" ~equal:String.equal with
-        | Some (`String value) -> Finding_review.verdict_of_string value
-        | _ -> None
+        | Some (`String value) ->
+          (match Finding_review.verdict_of_string value with
+           | Some verdict -> Ok verdict
+           | None -> Error (Invalid_verdict (ordinal, value)))
+        | _ -> Error (Invalid_verdict (ordinal, ""))
       in
       let%bind summary =
         match List.Assoc.find fields "summary" ~equal:String.equal with
         | Some (`String value)
           when (not (String.is_empty (String.strip value)))
                && String.length value <= 4_000 ->
-          Some value
-        | _ -> None
+          Ok value
+        | _ -> Error (Empty_summary ordinal)
       in
-      Some { ordinal; block_md5; verdict; summary }
-    | _ -> None
+      Ok { ordinal; block_md5; verdict; summary }
+    | _ -> Error Invalid_review
   ;;
 
   let decode = function
@@ -1046,10 +1081,7 @@ module Report_review = struct
          let%bind blocks =
            match List.Assoc.find fields "blocks" ~equal:String.equal with
            | Some (`List values) when List.length values <= 256 ->
-             values
-             |> List.map ~f:block
-             |> Option.all
-             |> Result.of_option ~error:Invalid_review
+             values |> List.map ~f:block |> Result.all
            | Some (`List _) -> Error Too_many_blocks
            | _ -> Error Invalid_review
          in

@@ -143,8 +143,17 @@ exposes `writer_pack_path`, `kind`, and `citations` in `review-report`.
   >   workspaces/rigor-test/artifacts/work/current.json
   {"action":"review-report","writer_pack_path":"workspaces/rigor-test/exports/writer-pack.md","blocks":[{"ordinal":1,"kind":"heading","citations":[]},{"ordinal":2,"kind":"factual","citations":["compare/finding-a","compare/finding-b"]},{"ordinal":3,"kind":"synthesis","citations":[]},{"ordinal":4,"kind":"synthesis","citations":["compare/finding-a"]}]}
 
-Review every block and finalize: `[synthesis]` renders deterministically as
-`**Synthesis:**`.
+Review every block and finalize: invalid verdicts report exact allowed values,
+and `[synthesis]` renders deterministically as `**Synthesis:**`.
+
+  $ jq '{protocol: "sandwalk.report-review.v1", report_revision: .fixed.report_revision, blocks: [.editable.reviews[] | . + {verdict: "ok", summary: "Looks fine."}]}' \
+  >   workspaces/rigor-test/artifacts/work/current.json > bad-review.json
+  $ sandwalk draft review --slug rigor-test --directory-prefix workspaces --review-file bad-review.json
+  {"ok":false,"error":{"code":"INVALID_REPORT_REVIEW","message":"Report review block 1 has invalid verdict \"ok\"; allowed values are supported, partially-supported, unsupported, or contradicted."}}
+  [1]
+
+  $ sandwalk explain INVALID_REPORT_REVIEW | jq -c '.result.code'
+  "INVALID_REPORT_REVIEW"
 
   $ jq '{protocol: "sandwalk.report-review.v1", report_revision: .fixed.report_revision, blocks: [.editable.reviews[] | . + {verdict: "supported", summary: "Verified against writer pack."}]}' \
   >   workspaces/rigor-test/artifacts/work/current.json > report-review.json

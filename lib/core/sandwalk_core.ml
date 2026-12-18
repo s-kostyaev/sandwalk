@@ -255,6 +255,22 @@ module Plan_projection = struct
     (revision * 3) + if sealed then 2 else if validated then 1 else 0
   ;;
 
+  let quote_utf8 text =
+    let buf = Buffer.create (String.length text + 2) in
+    Buffer.add_char buf '"';
+    String.iter text ~f:(function
+      | '"' -> Buffer.add_string buf "\\\""
+      | '\\' -> Buffer.add_string buf "\\\\"
+      | '\n' -> Buffer.add_string buf "\\n"
+      | '\r' -> Buffer.add_string buf "\\r"
+      | '\t' -> Buffer.add_string buf "\\t"
+      | ch when Char.to_int ch < 0x20 ->
+        Buffer.add_string buf (sprintf "\\x%02x" (Char.to_int ch))
+      | ch -> Buffer.add_char buf ch);
+    Buffer.add_char buf '"';
+    Buffer.contents buf
+  ;;
+
   let render
         ?objective
         ?(dependencies = [])
@@ -289,7 +305,7 @@ module Plan_projection = struct
             else base
           in
           [ sprintf "%d. `%s` (%s)" position key_str requirement
-          ; sprintf "   Title: %S" title
+          ; sprintf "   Title: %s" (quote_utf8 title)
           ])
     in
     let objective_lines =
@@ -315,7 +331,7 @@ module Plan_projection = struct
               "- Revision %d added `%s`"
               revision
               (Plan_step.Key.to_string key)
-          ; sprintf "  Reason: %S" (String.strip reason)
+          ; sprintf "  Reason: %s" (quote_utf8 (String.strip reason))
           ])
         @ [ "" ]
     in
@@ -1843,4 +1859,23 @@ let%test_unit "synthesis blocks separate author synthesis from cited facts" =
       "# Heading\n\nFact from source [1].\n\n**Synthesis:** Applying this to our system.\n\n> **Synthesis:** Quoted implication from [1].\n"
       (Final_report.report rendered)
   | Error _ -> failwith "expected rendered synthesis markers"
+;;
+
+let%test_unit "plan projection preserves UTF-8 Cyrillic step titles" =
+  let key =
+    match Plan_step.Key.of_string "landscape" with
+    | Ok key -> key
+    | Error _ -> failwith "expected valid step key"
+  in
+  let rendered =
+    Plan_projection.render
+      ~phase:Phase.Planning
+      ~revision:1
+      ~validated:false
+      ~sealed:false
+      ~steps:[ key, "Обзор ландшафта: память агентов", true, 1 ]
+      ()
+  in
+  assert (String.is_substring rendered ~substring:"Title: \"Обзор ландшафта: память агентов\"");
+  assert (not (String.is_substring rendered ~substring:"\\208"))
 ;;

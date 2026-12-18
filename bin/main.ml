@@ -228,6 +228,14 @@ let explanation = function
     Some
       ( "The report review does not contain exactly one verdict for every current report block."
       , "Review every block from the current report revision and resubmit the review." )
+  | "INVALID_REPORT_REVIEW" ->
+    Some
+      ( "The report review JSON failed schema or verdict validation."
+      , "Use protocol `sandwalk.report-review.v1`, integer `report_revision`, and one entry per block with exact `ordinal`, 32-char lowercase hex `block_md5` from `current.json`, non-empty `summary`, and `verdict` in `supported` | `partially-supported` | `unsupported` | `contradicted`." )
+  | "INVALID_FINDING_REVIEW" ->
+    Some
+      ( "The finding review JSON failed schema or verdict validation."
+      , "Use `sandwalk.finding-review.v1` (or `v2` with `reviewed_visuals` when visuals are attached) and `verdict` in `supported` | `partially-supported` | `unsupported` | `contradicted`." )
   | "FINALIZE_GATE_FAILED" ->
     Some
       ( "The current report, block reviews, finding reviews, or provenance no longer satisfies the final gate."
@@ -10015,10 +10023,10 @@ let draft_review_command =
                | _ -> Error Sandwalk_protocol.Report_review.Invalid_review
              in
              (match decoded with
-              | Error _ ->
+              | Error error ->
                 print_failure_and_exit
                   ~code:"INVALID_REPORT_REVIEW"
-                  ~message:"Report review JSON is invalid or unsupported."
+                  ~message:(Sandwalk_protocol.Report_review.error_message error)
               | Ok review ->
                 let started_at = Time_float_unix.now () in
                 let%bind invocation_id =

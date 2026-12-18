@@ -214,19 +214,23 @@ worker, **delegate the review to an independent worker with no writer chat
 history**:
 
 - If using manual commands, run `sandwalk continue --slug <slug>` first so
-  `artifacts/work/current.json` materializes the bounded fixed review context
-  (or pass the exact finding claim, excerpt/visual paths, or `writer-pack.md`
-  and report blocks). Pass only `artifacts/work/current.json` (which contains
-  fixed evidence paths for `review-finding`, and `writer_pack_path`, block
-  `kind`, and `citations` for `review-report`) and ask the reviewer to inspect
-  those exact artifacts and return verdicts for every field in `editable`.
+  `artifacts/work/current.json` materializes the bounded fixed review context.
+  Always pass `artifacts/work/current.json` to the reviewer (it provides
+  `fixed.allowed_verdicts`, `block_md5`, fixed evidence paths for
+  `review-finding`, and `writer_pack_path`, block `kind`, and `citations` for
+  `review-report`) so the reviewer uses the exact allowed verdicts
+  (`supported`, `partially-supported`, `unsupported`, `contradicted`) and never
+  invents custom labels like `"ok"`.
 - The reviewer must reject (`unsupported` or `contradicted`) or downgrade
   (`partially-supported`) any finding or `factual` report block whose material
   claims exceed its exact cited evidence or stuff claims onto an unrelated
   citation, and must reject any `synthesis` block that introduces unverified
   external facts.
-- Apply the reviewer's verdicts; if anything is rejected, repair the finding or
-  draft rather than softening the review.
+- Apply the reviewer's exact verdicts. If a report reviewer marks any block
+  `unsupported` or `contradicted`, **submit those verdicts first** via
+  `sandwalk apply` / `sandwalk draft review` so Sandwalk transitions back to
+  `drafting`, then edit and submit a new complete report revision (`revision 2`)
+  and re-review it—never edit a local draft file and approve the old revision 1.
 
 When no worker delegation is available, run a dedicated adversarial
 evidence-only pass: re-read the exact excerpt/visual files or

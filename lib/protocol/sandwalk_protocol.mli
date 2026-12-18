@@ -220,8 +220,12 @@ module Report_review : sig
     | Unsupported_protocol
     | Too_many_blocks
     | Duplicate_ordinal
+    | Invalid_verdict of int * string
+    | Invalid_md5 of int
+    | Empty_summary of int
   [@@deriving sexp_of]
 
+  val error_message : error -> string
   val decode : Yojson.Safe.t -> (t, error) Result.t
   val report_revision : t -> int
   val blocks : t -> block list
