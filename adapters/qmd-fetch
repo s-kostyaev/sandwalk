@@ -71,7 +71,7 @@ case "$original_url" in
   *) printf '%s\n' 'semantic-index source locator is unsupported' >&2; exit 65 ;;
 esac
 if printf '%s' "$original_url" | grep -q '^file://'; then
-  source_path=$(printf '%b' "$(printf '%s' "$encoded_source" | sed 's/%/\\x/g')")
+  source_path=$(printf '%s' "$encoded_source" | perl -pe 's/%([0-9A-Fa-f]{2})/chr(hex($1))/eg')
 else
   source_path=$(printf '%s' "$encoded_source" | base64 --decode)
 fi
@@ -92,9 +92,24 @@ if [ -n "$structure_relative" ]; then
   cp "$structure" "$output_directory/$structure_basename"
 fi
 source_import="$index_root/entries/$entry_id/source/original"
+original_artifact=""
 if [ -d "$source_import" ]; then
   mkdir -p "$output_directory/original"
   cp -R "$source_import/." "$output_directory/original/"
+  first_original=$(find "$output_directory/original" -maxdepth 1 -type f | LC_ALL=C sort | sed -n '1p')
+  if [ -n "$first_original" ]; then
+    original_artifact="original/$(basename "$first_original")"
+  fi
+fi
+
+query_tool="rg"
+query_expr="[^[:space:]]"
+if [ "$media_type" = "text/markdown" ] && command -v mq >/dev/null 2>&1; then
+  mq "$output_directory/$document_basename" '.tree' >/dev/null
+  query_tool="mq"
+  query_expr=".tree"
+else
+  rg -q '[^[:space:]]' "$output_directory/$document_basename"
 fi
 
 manifest="$output_directory/manifest.json"
@@ -106,7 +121,10 @@ jq -n \
   --arg media_type "$media_type" \
   --arg document_sha256 "$document_sha256" \
   --arg structure "${structure_basename:-}" \
-  --arg structure_sha256 "$structure_sha256" '
+  --arg structure_sha256 "$structure_sha256" \
+  --arg original_artifact "$original_artifact" \
+  --arg query_tool "$query_tool" \
+  --arg query_expr "$query_expr" '
     {
       protocol: "sandwalk.fetch-manifest.v1",
       adapter: {
@@ -124,11 +142,11 @@ jq -n \
       } + (if $structure == "" then {} else {structure_sha256: $structure_sha256} end)),
       artifacts: ({
         document: $document
-      } + (if $structure == "" then {} else {structure: $structure} end)),
-      queryability_check: {tool: "rg", query: "[^[:space:]]", ok: true}
+      } + (if $structure == "" then {} else {structure: $structure} end)
+        + (if $original_artifact == "" then {} else {original: $original_artifact} end)),
+      queryability_check: {tool: $query_tool, query: $query_expr, ok: true}
     }
   ' >"$manifest"
 
-rg -q '[^[:space:]]' "$output_directory/$document_basename"
 jq -nc --arg manifest "$manifest" \
   '{protocol:"sandwalk.fetch-result.v1", manifest:$manifest}'

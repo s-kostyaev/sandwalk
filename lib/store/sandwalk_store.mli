@@ -776,6 +776,9 @@ val repair_finding
   -> reason_path:string
   -> reason_md5:string
   -> reason_size:int
+  -> ?claim_text:string
+  -> ?claim_md5:string
+  -> ?claim_size:int
   -> now:string
   -> unit
   -> (Repair_finding_result.t, Error.t) Result.t
@@ -932,6 +935,20 @@ val read_visual
   -> (Visual_evidence.t, Error.t) Result.t
 
 val create_finding
+  :  ?busy_timeout_ms:int
+  -> database_path:string
+  -> expected_slug:Sandwalk_core.Slug.t
+  -> claim_id:Sandwalk_core.Claim_id.t
+  -> step_key:Sandwalk_core.Plan_step.Key.t
+  -> finding_key:Sandwalk_core.Finding_key.t
+  -> claim_text:string
+  -> claim_md5:string
+  -> claim_size:int
+  -> now:string
+  -> unit
+  -> (Create_finding_result.t, Error.t) Result.t
+
+val revise_finding
   :  ?busy_timeout_ms:int
   -> database_path:string
   -> expected_slug:Sandwalk_core.Slug.t

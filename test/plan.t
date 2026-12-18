@@ -76,8 +76,8 @@
   {"ok":false,"error":{"code":"PLAN_STEP_EXISTS","message":"Plan step \"background\" already exists."}}
   [1]
 
-  $ wc -l < workspaces/plan-test/logs/events.jsonl
-        22
+  $ wc -l < workspaces/plan-test/logs/events.jsonl | tr -d ' '
+  22
 
   $ sandwalk plan seal --slug plan-test --directory-prefix workspaces
   {"ok":true,"result":{"revision":3,"sealed":true,"already_sealed":false,"phase":"researching","plan_path":"workspaces/plan-test/exports/research-plan.md"}}
@@ -102,8 +102,8 @@
   {"ok":false,"error":{"code":"PLAN_VALIDATION_NOT_ALLOWED","message":"Plan validation is not allowed while the workspace phase is researching."},"next":"'sandwalk' 'next' '--slug' 'plan-test' '--directory-prefix' 'workspaces'"}
   [1]
 
-  $ wc -l < workspaces/plan-test/logs/events.jsonl
-        32
+  $ wc -l < workspaces/plan-test/logs/events.jsonl | tr -d ' '
+  32
 
   $ sandwalk plan add-step --slug plan-test --directory-prefix workspaces \
   >   --key Bad/key --title "Invalid"

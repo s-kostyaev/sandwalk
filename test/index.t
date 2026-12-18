@@ -23,14 +23,14 @@ unrelated existing directory is never replaced.
   $ PATH="$PWD/fakes:$PATH" sandwalk index build \
   >   --source-root document-source --index-directory document-source/index \
   >   --adapter ../adapters/qmd-index
-  {"ok":false,"error":{"code":"INDEX_ADAPTER_FAILED","message":"Semantic index adapter failed."}}
+  {"ok":false,"error":{"code":"INDEX_ADAPTER_FAILED","message":"Semantic index adapter failed [contract, exit 64]: index directory must be outside the ingested source root"}}
   [1]
 
   $ mkdir unrelated
   $ PATH="$PWD/fakes:$PATH" sandwalk index build \
   >   --source-root document-source --index-directory unrelated \
   >   --adapter ../adapters/qmd-index
-  {"ok":false,"error":{"code":"INDEX_ADAPTER_FAILED","message":"Semantic index adapter failed."}}
+  {"ok":false,"error":{"code":"INDEX_ADAPTER_FAILED","message":"Semantic index adapter failed [environment, exit 77]: refusing to replace a directory not owned by Sandwalk semantic indexing"}}
   [1]
 
 Semantic search persists the authorized index root. Fetch resolves the QMD hit

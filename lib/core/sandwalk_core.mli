@@ -1,5 +1,10 @@
 open! Core
 
+module Utf8 : sig
+  val quote : string -> string
+  val truncate_bytes : string -> max_bytes:int -> string
+end
+
 module Slug : sig
   type t
 

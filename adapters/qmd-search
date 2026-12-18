@@ -57,6 +57,10 @@ printf '%s' "$raw" | jq -c \
         else ""
         end
       | sub("\\.md$"; "");
+    def trunc_bytes($n):
+      if utf8bytelength <= $n then .
+      else .[0:$n] | until(utf8bytelength <= $n; .[0:-1])
+      end;
     [ .[]
       | . as $result
       | (entry_id) as $id
@@ -64,8 +68,8 @@ printf '%s' "$raw" | jq -c \
       | ($manifests[0].entries[] | select(.id == $id)) as $entry
       | {
           url: ("qmd://" + $index_id + "/" + $id),
-          title: (($entry.title // $result.title // $id) | tostring | .[0:500]),
-          snippet: (($result.snippet // $result.body // "") | tostring | gsub("[\\r\\n\\t]+"; " ") | .[0:1000])
+          title: (($entry.title // $result.title // $id) | tostring | trunc_bytes(500)),
+          snippet: (($result.snippet // $result.body // "") | tostring | gsub("[\\r\\n\\t]+"; " ") | trunc_bytes(1000))
         }
     ][0:$limit]
     | {

@@ -68,8 +68,8 @@ printf '%s' "$raw" | jq -c \
            .seen[$key] = true
            | .results += [{
                url: $locator,
-               title: (($match.manual + " — " + $match.node) | .[0:500]),
-               snippet: (($match.snippet // "") | tostring | .[0:1000])
+               title: (($match.manual + " — " + $match.node) | if utf8bytelength <= 500 then . else .[0:500] | until(utf8bytelength <= 500; .[0:-1]) end),
+               snippet: (($match.snippet // "") | tostring | if utf8bytelength <= 1000 then . else .[0:1000] | until(utf8bytelength <= 1000; .[0:-1]) end)
              }]
          end)
     | {

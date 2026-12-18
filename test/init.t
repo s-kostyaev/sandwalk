@@ -20,8 +20,8 @@
   wal
   ok
 
-  $ wc -l < workspaces/typed-harness/logs/events.jsonl
-         2
+  $ wc -l < workspaces/typed-harness/logs/events.jsonl | tr -d ' '
+  2
 
   $ sandwalk status --slug typed-harness --directory-prefix workspaces
   {"ok":true,"result":{"slug":"typed-harness","phase":"initialized","schema_version":27}}
@@ -35,15 +35,15 @@
   $ sandwalk list --directory-prefix empty-workspaces
   {"ok":true,"result":{"directory_prefix":"empty-workspaces","workspaces":[]}}
 
-  $ wc -l < workspaces/typed-harness/logs/events.jsonl
-         4
+  $ wc -l < workspaces/typed-harness/logs/events.jsonl | tr -d ' '
+  4
 
   $ sandwalk init --slug typed-harness --directory-prefix workspaces
   {"ok":false,"error":{"code":"WORKSPACE_EXISTS","message":"Workspace already exists."}}
   [1]
 
-  $ wc -l < workspaces/typed-harness/logs/events.jsonl
-         6
+  $ wc -l < workspaces/typed-harness/logs/events.jsonl | tr -d ' '
+  6
 
   $ SANDWALK_DIRECTORY_PREFIX=workspaces sandwalk status --slug typed-harness
   {"ok":true,"result":{"slug":"typed-harness","phase":"initialized","schema_version":27}}

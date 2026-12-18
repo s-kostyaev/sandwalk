@@ -1,5 +1,39 @@
 open! Core
 
+module Utf8 = struct
+  let quote text =
+    let buf = Buffer.create (String.length text + 2) in
+    Buffer.add_char buf '"';
+    String.iter text ~f:(function
+      | '"' -> Buffer.add_string buf "\\\""
+      | '\\' -> Buffer.add_string buf "\\\\"
+      | '\n' -> Buffer.add_string buf "\\n"
+      | '\r' -> Buffer.add_string buf "\\r"
+      | '\t' -> Buffer.add_string buf "\\t"
+      | ch when Char.to_int ch < 0x20 ->
+        Buffer.add_string buf (sprintf "\\x%02x" (Char.to_int ch))
+      | ch -> Buffer.add_char buf ch);
+    Buffer.add_char buf '"';
+    Buffer.contents buf
+  ;;
+
+  let truncate_bytes text ~max_bytes =
+    if max_bytes <= 0
+    then ""
+    else if String.length text <= max_bytes
+    then text
+    else (
+      let rec safe_end pos =
+        if pos <= 0
+        then 0
+        else if Char.to_int text.[pos] land 0xC0 = 0x80
+        then safe_end (pos - 1)
+        else pos
+      in
+      String.sub text ~pos:0 ~len:(safe_end max_bytes))
+  ;;
+end
+
 module Slug = struct
   module Error = struct
     type t =
@@ -255,21 +289,7 @@ module Plan_projection = struct
     (revision * 3) + if sealed then 2 else if validated then 1 else 0
   ;;
 
-  let quote_utf8 text =
-    let buf = Buffer.create (String.length text + 2) in
-    Buffer.add_char buf '"';
-    String.iter text ~f:(function
-      | '"' -> Buffer.add_string buf "\\\""
-      | '\\' -> Buffer.add_string buf "\\\\"
-      | '\n' -> Buffer.add_string buf "\\n"
-      | '\r' -> Buffer.add_string buf "\\r"
-      | '\t' -> Buffer.add_string buf "\\t"
-      | ch when Char.to_int ch < 0x20 ->
-        Buffer.add_string buf (sprintf "\\x%02x" (Char.to_int ch))
-      | ch -> Buffer.add_char buf ch);
-    Buffer.add_char buf '"';
-    Buffer.contents buf
-  ;;
+  let quote_utf8 = Utf8.quote
 
   let render
         ?objective
@@ -887,12 +907,31 @@ module Report = struct
         not (String.is_empty (String.strip remainder)) || rest_nonempty)
   ;;
 
+  let is_atx_heading_line line =
+    let trimmed = String.strip line in
+    let len = String.length trimmed in
+    let rec count_hashes i =
+      if i < len && Char.equal trimmed.[i] '#' then count_hashes (i + 1) else i
+    in
+    let hashes = count_hashes 0 in
+    hashes >= 1
+    && hashes <= 6
+    && hashes < len
+    && (Char.equal trimmed.[hashes] ' ' || Char.equal trimmed.[hashes] '\t')
+    && not (String.is_empty (String.strip (String.drop_prefix trimmed hashes)))
+  ;;
+
   let block_kind_of_text text =
-    if String.is_prefix (String.strip text) ~prefix:"#"
-    then Block_kind.Heading
-    else if Option.is_some (synthesis_body text)
-    then Block_kind.Synthesis
-    else Block_kind.Factual
+    let lines =
+      String.split_lines text
+      |> List.filter ~f:(fun line -> not (String.is_empty (String.strip line)))
+    in
+    match lines with
+    | [ single_line ] when is_atx_heading_line single_line -> Block_kind.Heading
+    | _ ->
+      if Option.is_some (synthesis_body text)
+      then Block_kind.Synthesis
+      else Block_kind.Factual
   ;;
 
   let citation reference =
@@ -1298,7 +1337,7 @@ module Resume_pack = struct
     let bounded value =
       if String.length value <= 4_096
       then value
-      else String.prefix value 4_096 ^ "\n[truncated]"
+      else Utf8.truncate_bytes value ~max_bytes:4_096 ^ "\n[truncated]"
     in
     let step_scope_lines =
       match active_claims, latest_checkpoint with
@@ -1313,14 +1352,14 @@ module Resume_pack = struct
             else None)
           |> Option.value ~default:"Untitled step"
         in
-        [ sprintf "- Step: %S" (Plan_step.Key.to_string step_key)
-        ; sprintf "- Title: %S" title
-        ; sprintf "- Active claim: %S" (Claim_id.to_string claim_id)
+        [ sprintf "- Step: %s" (Utf8.quote (Plan_step.Key.to_string step_key))
+        ; sprintf "- Title: %s" (Utf8.quote title)
+        ; sprintf "- Active claim: %s" (Utf8.quote (Claim_id.to_string claim_id))
         ]
       | [], Some (step_key, _, _, _) ->
         [ sprintf
-            "The latest checkpoint belongs to step %S; no claim is currently active."
-            (Plan_step.Key.to_string step_key)
+            "The latest checkpoint belongs to step %s; no claim is currently active."
+            (Utf8.quote (Plan_step.Key.to_string step_key))
         ]
       | [], None ->
         if List.is_empty plan_steps
@@ -1339,10 +1378,10 @@ module Resume_pack = struct
           "Plan steps:"
           :: List.map steps ~f:(fun (key, title, required, position) ->
             sprintf
-              "- %d. %S: %S (%s)"
+              "- %d. %s: %s (%s)"
               position
-              (Plan_step.Key.to_string key)
-              title
+              (Utf8.quote (Plan_step.Key.to_string key))
+              (Utf8.quote title)
               (if required then "required" else "optional"))
       in
       let entity_lines =
@@ -1353,14 +1392,14 @@ module Resume_pack = struct
           :: List.map entities ~f:(fun (kind, reference, step, detail) ->
             let ownership =
               Option.value_map step ~default:"" ~f:(fun step ->
-                sprintf ", step %S" step)
+                sprintf ", step %s" (Utf8.quote step))
             in
             sprintf
-              "- %s %S%s: %S"
+              "- %s %s%s: %s"
               kind
-              reference
+              (Utf8.quote reference)
               ownership
-              (bounded detail))
+              (Utf8.quote (bounded detail)))
       in
       plan_lines @ entity_lines
     in
@@ -1370,19 +1409,19 @@ module Resume_pack = struct
       | claims ->
         List.map claims ~f:(fun (step_key, claim_id, attempt) ->
           sprintf
-            "- Step %S: %S, attempt %d"
-            (Plan_step.Key.to_string step_key)
-            (Claim_id.to_string claim_id)
+            "- Step %s: %s, attempt %d"
+            (Utf8.quote (Plan_step.Key.to_string step_key))
+            (Utf8.quote (Claim_id.to_string claim_id))
             attempt)
     in
     let latest_checkpoint_lines =
       match latest_checkpoint with
       | None -> [ "None." ]
       | Some (step_key, summary, next, created_at) ->
-        [ sprintf "- Step: %S" (Plan_step.Key.to_string step_key)
-        ; sprintf "- Created: %S" created_at
-        ; sprintf "- Summary: %S" (bounded summary)
-        ; sprintf "- Next: %S" (bounded next)
+        [ sprintf "- Step: %s" (Utf8.quote (Plan_step.Key.to_string step_key))
+        ; sprintf "- Created: %s" (Utf8.quote created_at)
+        ; sprintf "- Summary: %s" (Utf8.quote (bounded summary))
+        ; sprintf "- Next: %s" (Utf8.quote (bounded next))
         ]
     in
     let command_lines =
@@ -1391,8 +1430,9 @@ module Resume_pack = struct
       | commands ->
         List.map commands ~f:(fun (command, outcome, error_code) ->
           match error_code with
-          | None -> sprintf "- %S: %s" command outcome
-          | Some code -> sprintf "- %S: %s (%S)" command outcome code)
+          | None -> sprintf "- %s: %s" (Utf8.quote command) outcome
+          | Some code ->
+            sprintf "- %s: %s (%s)" (Utf8.quote command) outcome (Utf8.quote code))
     in
     let unmatched_lines =
       match unmatched_commands with
@@ -1878,4 +1918,23 @@ let%test_unit "plan projection preserves UTF-8 Cyrillic step titles" =
   in
   assert (String.is_substring rendered ~substring:"Title: \"Обзор ландшафта: память агентов\"");
   assert (not (String.is_substring rendered ~substring:"\\208"))
+;;
+
+let%test_unit "multi-line heading block and #1 prose cannot bypass citation gate" =
+  (match Report.create "# Heading\nUncited factual prose." with
+   | Error (Report.Missing_citation (1, _)) -> ()
+   | _ -> failwith "expected Missing_citation for multi-line # block");
+  (match Report.create "#1 priority without citation." with
+   | Error (Report.Missing_citation (1, _)) -> ()
+   | _ -> failwith "expected Missing_citation for #1 prose");
+  (match Report.create "# Heading\n\nCited prose [cite:step-a/find-a]." with
+   | Ok _ -> ()
+   | Error _ -> failwith "expected valid ATX heading + cited block")
+;;
+
+let%test_unit "Utf8.truncate_bytes never splits multi-byte characters" =
+  assert (String.equal (Utf8.truncate_bytes "АБВ" ~max_bytes:3) "А");
+  assert (String.equal (Utf8.truncate_bytes "АБВ" ~max_bytes:4) "АБ");
+  assert (String.equal (Utf8.truncate_bytes "АБВ" ~max_bytes:1) "");
+  assert (String.equal (Utf8.truncate_bytes "aА" ~max_bytes:2) "a")
 ;;

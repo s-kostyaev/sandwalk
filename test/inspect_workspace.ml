@@ -356,7 +356,12 @@ INSERT INTO snapshots (
             ^ slug
             ^ "/artifacts/snapshots/snap_00000000000000000000000000000001"));
       check database (Sqlite3.bind_text statement 2 (String.make 64 'a'));
-      check database (Sqlite3.bind_text statement 3 (String.make 64 'b'));
+      check
+        database
+        (Sqlite3.bind_text
+           statement
+           3
+           "0b7e66d916e9b77b64fce031277c185025dbbf04a721c79c25738ab2606775bb");
       check database (Sqlite3.step statement))
 ;;
 
@@ -446,7 +451,7 @@ INSERT INTO excerpts (
   'snap_00000000000000000000000000000001',
   'claim_00000000000000000000000000000001', 'fixture-step',
   'fixture-excerpt.md',
-  'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  '0b7e66d916e9b77b64fce031277c185025dbbf04a721c79c25738ab2606775bb',
   1, 1, 0, 7, 'bfc1041d408b88953eacd86820332d8c', 7,
   '2026-01-01 00:00:00Z'
 );

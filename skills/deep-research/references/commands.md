@@ -134,7 +134,17 @@ It binds the immutable snapshot to the claimed step without fetching it again.
 
 Evidence relations are `supports`, `contradicts`, `qualifies`, and `context`.
 Attaching evidence to an already sealed finding creates a new revision that
-must be sealed and reviewed again.
+must be sealed and reviewed again. To revise a finding's statement (for
+example, after an `unsupported` or `contradicted` review) while retaining its
+attached evidence links, run:
+
+```console
+sandwalk finding revise --slug <slug> --finding <step/key> \
+  --claim-file <revised-claim.md> --claim <claim_id>
+```
+
+`sandwalk finding repair` also accepts an optional `--claim-file <path>` to
+revise the claim text while reopening a completed finding.
 `context` cannot seal a finding by itself; at least one evidence artifact must
 use `supports`, `contradicts`, or `qualifies`.
 

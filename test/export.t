@@ -36,8 +36,8 @@ engine to fail.
 The exporter request and manifest are versioned contracts.
 
   $ mkdir direct-export
-  $ report_md5=$(md5 -q workspace/export-test/exports/report.md)
-  $ sources_md5=$(md5 -q workspace/export-test/exports/sources.md)
+  $ report_md5=$(python3 -c 'import hashlib, sys; print(hashlib.md5(open(sys.argv[1], "rb").read()).hexdigest())' workspace/export-test/exports/report.md)
+  $ sources_md5=$(python3 -c 'import hashlib, sys; print(hashlib.md5(open(sys.argv[1], "rb").read()).hexdigest())' workspace/export-test/exports/sources.md)
   $ PATH="$PWD/fakes:$PATH" ../adapters/pandoc-pdf-export <<EOF
   > {"protocol":"sandwalk.export.v1","format":"pdf","inputs":[{"role":"report","path":"workspace/export-test/exports/report.md","md5":"$report_md5"},{"role":"bibliography","path":"workspace/export-test/exports/sources.md","md5":"$sources_md5"}],"output_directory":"direct-export"}
   > EOF

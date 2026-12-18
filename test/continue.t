@@ -26,7 +26,7 @@ command.
 Incomplete semantic fields fail before any mutation.
 
   $ sandwalk apply --file workspace/continue-test/artifacts/work/current.json
-  {"ok":false,"error":{"code":"INVALID_WORK_PACKET","message":"Fill every editable field with a valid value and retry apply."}}
+  {"ok":false,"error":{"code":"INVALID_WORK_PACKET","message":"Invalid evidence relation \"\"; allowed values are supports, contradicts, qualifies, or context. Fill every editable field with a valid value and retry apply."}}
   [1]
 
 Fixed context is integrity-bound. Editing it invalidates the packet before any

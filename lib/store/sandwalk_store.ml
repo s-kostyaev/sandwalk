@@ -4745,6 +4745,9 @@ let repair_finding
       ~reason_path
       ~reason_md5
       ~reason_size
+      ?claim_text
+      ?claim_md5
+      ?claim_size
       ~now
       ()
   =
@@ -4937,9 +4940,34 @@ WHERE step_key = ?1 AND finding_key = ?2 AND revision = ?3
                   step_done database statement)
             in
             let%bind () =
-              with_statement
-                database
-                {|
+              match claim_text, claim_md5, claim_size with
+              | Some claim_text, Some claim_md5, Some claim_size ->
+                with_statement
+                  database
+                  {|
+INSERT INTO finding_revisions (
+  step_key, finding_key, revision, claim_text, claim_md5, claim_size, created_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+|}
+                  ~f:(fun statement ->
+                    let%bind () = bind_text database statement 1 step in
+                    let%bind () = bind_text database statement 2 finding in
+                    let%bind () =
+                      check
+                        database
+                        (Sqlite3.bind_int statement 3 repair_revision)
+                    in
+                    let%bind () = bind_text database statement 4 claim_text in
+                    let%bind () = bind_text database statement 5 claim_md5 in
+                    let%bind () =
+                      check database (Sqlite3.bind_int statement 6 claim_size)
+                    in
+                    let%bind () = bind_text database statement 7 now in
+                    step_done database statement)
+              | _ ->
+                with_statement
+                  database
+                  {|
 INSERT INTO finding_revisions (
   step_key, finding_key, revision, claim_text, claim_md5, claim_size, created_at
 )
@@ -4947,21 +4975,21 @@ SELECT step_key, finding_key, ?3, claim_text, claim_md5, claim_size, ?4
 FROM finding_revisions
 WHERE step_key = ?1 AND finding_key = ?2 AND revision = ?5
 |}
-                ~f:(fun statement ->
-                  let%bind () = bind_text database statement 1 step in
-                  let%bind () = bind_text database statement 2 finding in
-                  let%bind () =
-                    check
-                      database
-                      (Sqlite3.bind_int statement 3 repair_revision)
-                  in
-                  let%bind () = bind_text database statement 4 now in
-                  let%bind () =
-                    check
-                      database
-                      (Sqlite3.bind_int statement 5 previous_revision)
-                  in
-                  step_done database statement)
+                  ~f:(fun statement ->
+                    let%bind () = bind_text database statement 1 step in
+                    let%bind () = bind_text database statement 2 finding in
+                    let%bind () =
+                      check
+                        database
+                        (Sqlite3.bind_int statement 3 repair_revision)
+                    in
+                    let%bind () = bind_text database statement 4 now in
+                    let%bind () =
+                      check
+                        database
+                        (Sqlite3.bind_int statement 5 previous_revision)
+                    in
+                    step_done database statement)
             in
             let%bind () =
               with_statement
@@ -6887,6 +6915,188 @@ INSERT INTO finding_revisions (
               { Create_finding_result.step_key
               ; finding_key
               ; revision = 1
+              }
+          in
+          (match outcome with
+           | Ok result ->
+             let%map () = execute database "COMMIT" in
+             result
+           | Error _ as error ->
+             ignore (execute database "ROLLBACK" : (unit, Error.t) Result.t);
+             error)
+        with
+        | exn -> Error (Error.Database_error (Exn.to_string exn)))
+      ~finally:(fun () -> ignore (Sqlite3.db_close database : bool))
+  with
+  | exn -> Error (Error.Database_error (Exn.to_string exn))
+;;
+
+let revise_finding
+      ?(busy_timeout_ms = 5_000)
+      ~database_path
+      ~expected_slug
+      ~claim_id
+      ~step_key
+      ~finding_key
+      ~claim_text
+      ~claim_md5
+      ~claim_size
+      ~now
+      ()
+  =
+  try
+    let database = Sqlite3.db_open ~mode:`NO_CREATE database_path in
+    Exn.protect
+      ~f:(fun () ->
+        try
+          Sqlite3.busy_timeout database busy_timeout_ms;
+          let open Result.Let_syntax in
+          let%bind () = execute database "PRAGMA foreign_keys = ON" in
+          let%bind () = execute database "BEGIN IMMEDIATE" in
+          let outcome =
+            let%bind schema_version = query_schema_version database in
+            let%bind () = migrate database ~from_version:schema_version ~now in
+            let%bind slug_text, phase_text = query_workspace database in
+            let expected = Sandwalk_core.Slug.to_string expected_slug in
+            let%bind () =
+              if String.equal expected slug_text
+              then Ok ()
+              else
+                Error
+                  (Error.Workspace_slug_mismatch
+                     { expected; actual = slug_text })
+            in
+            let%bind phase =
+              Sandwalk_core.Phase.of_string phase_text
+              |> Result.of_option
+                   ~error:(Error.Invalid_persisted_phase phase_text)
+            in
+            let%bind () =
+              if Sandwalk_core.Phase.equal phase Sandwalk_core.Phase.Researching
+              then Ok ()
+              else Error (Error.Finding_wrong_phase phase)
+            in
+            let%bind claimed_step = active_claim_step database claim_id in
+            let step = Sandwalk_core.Plan_step.Key.to_string step_key in
+            let%bind () =
+              if
+                String.equal
+                  (Sandwalk_core.Plan_step.Key.to_string claimed_step)
+                  step
+              then Ok ()
+              else Error Error.Finding_step_mismatch
+            in
+            let key = Sandwalk_core.Finding_key.to_string finding_key in
+            let reference = step ^ "/" ^ key in
+            let%bind previous_revision =
+              with_statement
+                database
+                {|
+SELECT current_revision FROM findings
+WHERE step_key = ?1 AND finding_key = ?2
+|}
+                ~f:(fun statement ->
+                  let%bind () = bind_text database statement 1 step in
+                  let%bind () = bind_text database statement 2 key in
+                  match Sqlite3.step statement with
+                  | Sqlite3.Rc.ROW -> Ok (Sqlite3.column_int statement 0)
+                  | Sqlite3.Rc.DONE -> Error (Error.Finding_not_found reference)
+                  | return_code ->
+                    check database return_code
+                    |> Result.map ~f:(fun () -> assert false))
+            in
+            let new_revision = previous_revision + 1 in
+            let%bind () =
+              with_statement
+                database
+                {|
+INSERT INTO finding_revisions (
+  step_key, finding_key, revision, claim_text, claim_md5, claim_size, created_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+|}
+                ~f:(fun statement ->
+                  let%bind () = bind_text database statement 1 step in
+                  let%bind () = bind_text database statement 2 key in
+                  let%bind () =
+                    check database (Sqlite3.bind_int statement 3 new_revision)
+                  in
+                  let%bind () = bind_text database statement 4 claim_text in
+                  let%bind () = bind_text database statement 5 claim_md5 in
+                  let%bind () =
+                    check database (Sqlite3.bind_int statement 6 claim_size)
+                  in
+                  let%bind () = bind_text database statement 7 now in
+                  step_done database statement)
+            in
+            let%bind () =
+              with_statement
+                database
+                {|
+INSERT INTO finding_evidence (
+  step_key, finding_key, revision, excerpt_ref, relation, attached_at
+)
+SELECT step_key, finding_key, ?3, excerpt_ref, relation, attached_at
+FROM finding_evidence
+WHERE step_key = ?1 AND finding_key = ?2 AND revision = ?4
+|}
+                ~f:(fun statement ->
+                  let%bind () = bind_text database statement 1 step in
+                  let%bind () = bind_text database statement 2 key in
+                  let%bind () =
+                    check database (Sqlite3.bind_int statement 3 new_revision)
+                  in
+                  let%bind () =
+                    check
+                      database
+                      (Sqlite3.bind_int statement 4 previous_revision)
+                  in
+                  step_done database statement)
+            in
+            let%bind () =
+              with_statement
+                database
+                {|
+INSERT INTO finding_visual_evidence (
+  step_key, finding_key, revision, visual_ref, relation, attached_at
+)
+SELECT step_key, finding_key, ?3, visual_ref, relation, attached_at
+FROM finding_visual_evidence
+WHERE step_key = ?1 AND finding_key = ?2 AND revision = ?4
+|}
+                ~f:(fun statement ->
+                  let%bind () = bind_text database statement 1 step in
+                  let%bind () = bind_text database statement 2 key in
+                  let%bind () =
+                    check database (Sqlite3.bind_int statement 3 new_revision)
+                  in
+                  let%bind () =
+                    check
+                      database
+                      (Sqlite3.bind_int statement 4 previous_revision)
+                  in
+                  step_done database statement)
+            in
+            let%bind () =
+              with_statement
+                database
+                {|
+UPDATE findings
+SET current_revision = ?3, state = 'draft', updated_at = ?4
+WHERE step_key = ?1 AND finding_key = ?2
+|}
+                ~f:(fun statement ->
+                  let%bind () = bind_text database statement 1 step in
+                  let%bind () = bind_text database statement 2 key in
+                  let%bind () =
+                    check database (Sqlite3.bind_int statement 3 new_revision)
+                  in
+                  let%bind () = bind_text database statement 4 now in
+                  step_done database statement)
+            in
+            Ok
+              { Create_finding_result.step_key
+              ; finding_key
+              ; revision = new_revision
               }
           in
           (match outcome with

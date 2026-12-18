@@ -87,6 +87,24 @@ module File_digest : sig
 end
 
 module Adapter : sig
+  module Failure : sig
+    type domain =
+      | Contract
+      | Environment
+      | Stale_index
+      | Target
+      | Timeout
+      | Protocol
+
+    type t
+
+    val domain : t -> domain
+    val domain_to_string : domain -> string
+    val exit_code : t -> int option
+    val detail : t -> string
+    val format_message : base:string -> t -> string
+  end
+
   val run_json
     :  executable:string
     -> ?env:(string * string) list
@@ -94,7 +112,7 @@ module Adapter : sig
     -> timeout:Time_float.Span.t
     -> maximum_output_bytes:int
     -> unit
-    -> Yojson.Safe.t Deferred.Or_error.t
+    -> (Yojson.Safe.t, Failure.t) Deferred.Result.t
 end
 
 module Searxng : sig

@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-18
+
+### Failure diagnostics and finding revisions
+
+- Preserve bounded UTF-8 `stderr` and classify adapter failures by domain
+  (`contract`, `environment`, `stale-index`, `target`, `timeout`, `protocol`)
+  across `fetch`, `search`, `visual`, `index`, `export`, and SearXNG service
+  commands; distinguish contract (`64`), environment (`69`), and target (`65`)
+  exit codes in `sandwalk-playwright-render` and `sandwalk-docling-normalize`.
+- Add `sandwalk finding revise` (and optional `--claim-file` on
+  `sandwalk finding repair`) so rejected findings can narrow or correct
+  `claim_text` in a new draft revision while preserving attached text and
+  visual evidence links.
+- Add field-level `INVALID_FINDING_REVIEW` diagnostics, safe work-packet
+  parsing (no uncaught exceptions on missing `integrity_md5`/`editable`),
+  specific field errors in `sandwalk apply`, and optional `source_root` /
+  `source_index` scope forwarding on `restart-search`.
+
+### Provenance integrity, UTF-8 safety, and adapters
+
+- Verify on-disk primary document SHA-256 against the declared manifest on
+  `fetch` and against recorded provenance on `excerpt create`; commit SQLite
+  transactions before overwriting `exports/report.md` and `exports/sources.md`
+  on `draft submit` and `finalize`.
+- Require single-line ATX headings (`^#{1,6}[ \t]+\S`) for `Heading` blocks so
+  multi-line `# Heading\nProse` or `#1` blocks cannot bypass `Missing_citation`.
+- Bound `CHALLENGE` classification in `sandwalk-playwright-render`
+  (`< 4000` chars), tighten `sandwalk-fetch-web` escalation on short static
+  pages with `<script>`/`<noscript>`, retain valid curl snapshots on optional
+  JS-shell environment failures, and preserve primary `curl-pandoc` stderr.
+- Fix `sandwalk-index-qmd` directory cleanup when files are skipped, publish
+  `artifacts.original` and `mq` queryability checks in `sandwalk-fetch-qmd`,
+  and unify UTF-8 quoting and byte-safe truncation across `Resume_pack.render`,
+  report block previews, search queries, and `jq`-based search adapters.
+- Refresh `AGENTS.md`, link `skills/deep-research/SKILL.md`, and add GitHub
+  Actions CI (`.github/workflows/ci.yml`).
+
 ## 0.6.0 — 2026-12-18
 
 ### Research rigor and review gates

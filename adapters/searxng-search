@@ -93,7 +93,11 @@ jq -e 'type == "object" and (.results | type == "array")' "$body_file" >/dev/nul
 jq -c \
   --arg endpoint "$endpoint" --arg mode "$mode" --arg digest "$image_digest" \
   --arg profile "$profile" --arg config_sha256 "$config_sha256" --argjson limit "$limit" '
-  def clean: tostring | gsub("[\\r\\n\\t]+"; " ") | .[0:2048];
+  def trunc_bytes($n):
+    if utf8bytelength <= $n then .
+    else .[0:$n] | until(utf8bytelength <= $n; .[0:-1])
+    end;
+  def clean: tostring | gsub("[\\r\\n\\t]+"; " ") | trunc_bytes(2048);
   {
     protocol: "sandwalk.search-results.v1",
     adapter: {
@@ -119,9 +123,9 @@ jq -c \
       .results[]?
       | select((.url // "") | type == "string" and test("^https?://"))
       | {
-          url: (.url | .[0:2048]),
-          title: ((.title // "Untitled") | clean | .[0:500]),
-          snippet: ((.content // .snippet // "") | clean | .[0:1000])
+          url: (.url | trunc_bytes(2048)),
+          title: ((.title // "Untitled") | clean | trunc_bytes(500)),
+          snippet: ((.content // .snippet // "") | clean | trunc_bytes(1000))
         }
       | select(.title != "")
     ][0:$limit]

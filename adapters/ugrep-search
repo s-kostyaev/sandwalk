@@ -71,13 +71,13 @@ printf '%s' "$raw" |
             ))
           | .[0:$limit]
           | map({
-              url: (.file | file_uri | .[0:2048]),
-              title: (.file | split("/") | last | .[0:500]),
+              url: (.file | file_uri | if utf8bytelength <= 2048 then . else .[0:2048] | until(utf8bytelength <= 2048; .[0:-1]) end),
+              title: (.file | split("/") | last | if utf8bytelength <= 500 then . else .[0:500] | until(utf8bytelength <= 500; .[0:-1]) end),
               snippet: (
                 [.matches[]?.match]
                 | join(" ")
                 | gsub("[\r\n\t]+"; " ")
-                | .[0:1000]
+                | if utf8bytelength <= 1000 then . else .[0:1000] | until(utf8bytelength <= 1000; .[0:-1]) end
               )
             })
         )

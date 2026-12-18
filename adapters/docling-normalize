@@ -373,6 +373,14 @@ def main() -> int:
         return 0
     except Exception as error:
         print(f"docling normalization failed: {error}", file=sys.stderr)
+        message = str(error)
+        if isinstance(error, (ValueError, FileNotFoundError)):
+            return 64
+        if (
+            isinstance(error, (PermissionError, ImportError))
+            or "Operation not permitted" in message
+        ):
+            return 69
         return 65
 
 

@@ -24,8 +24,9 @@ index_directory="$index_parent/$index_basename"
 
 if [ -e "$index_directory" ]; then
   [ -d "$index_directory" ] || exit 73
-  jq -e '.protocol == "sandwalk.semantic-index.v1"' \
-    "$index_directory/manifest.json" >/dev/null || {
+  [ -f "$index_directory/manifest.json" ] &&
+    jq -e '.protocol == "sandwalk.semantic-index.v1"' \
+      "$index_directory/manifest.json" >/dev/null 2>&1 || {
       printf '%s\n' 'refusing to replace a directory not owned by Sandwalk semantic indexing' >&2
       exit 77
     }
@@ -230,7 +231,7 @@ jq --arg index_id "$index_id" '.index_id = $index_id' \
   "$staging/manifest.pending.json" >"$staging/manifest.json"
 rm -f "$staging/manifest.pending.json" "$entries_json" "$staging/skipped.json" \
   "$staging/document-files" "$staging/info-nodes"
-rmdir "$staging/skipped"
+rm -rf "$staging/skipped"
 
 jq -n --arg model "$embedding_model" '
   {

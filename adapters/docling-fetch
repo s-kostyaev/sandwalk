@@ -24,7 +24,7 @@ printf '%s' "$url" | grep -Eq '^file://' || {
 
 encoded_source_path=${url#file://}
 source_path=$(
-  printf '%b' "$(printf '%s' "$encoded_source_path" | sed 's/%/\\x/g')"
+  printf '%s' "$encoded_source_path" | perl -pe 's/%([0-9A-Fa-f]{2})/chr(hex($1))/eg'
 )
 source_basename=$(basename "$source_path")
 canonical_root=$(realpath "$source_root")

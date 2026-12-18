@@ -226,11 +226,15 @@ history**:
   claims exceed its exact cited evidence or stuff claims onto an unrelated
   citation, and must reject any `synthesis` block that introduces unverified
   external facts.
-- Apply the reviewer's exact verdicts. If a report reviewer marks any block
-  `unsupported` or `contradicted`, **submit those verdicts first** via
-  `sandwalk apply` / `sandwalk draft review` so Sandwalk transitions back to
-  `drafting`, then edit and submit a new complete report revision (`revision 2`)
-  and re-review it—never edit a local draft file and approve the old revision 1.
+- Apply the reviewer's exact verdicts.
+  - If a finding reviewer marks a finding `unsupported` or `contradicted`,
+    narrow or correct the statement with `sandwalk finding revise --slug <slug> --finding <step/key> --claim-file <path> --claim <claim_id>`
+    (and/or attach stronger evidence), then seal and re-review the new revision.
+  - If a report reviewer marks any block `unsupported` or `contradicted`,
+    **submit those verdicts first** via `sandwalk apply` / `sandwalk draft review`
+    so Sandwalk transitions back to `drafting`, then edit and submit a new
+    complete report revision (`revision 2`) and re-review it—never edit a local
+    draft file and approve the old revision 1.
 
 When no worker delegation is available, run a dedicated adversarial
 evidence-only pass: re-read the exact excerpt/visual files or

@@ -407,36 +407,165 @@ module File_digest = struct
 end
 
 module Adapter = struct
-  let run_json ~executable ?(env = []) ~request ~timeout ~maximum_output_bytes () =
-    Deferred.Or_error.try_with (fun () ->
-      let search_path =
-        Sys.getenv "PATH"
-        |> Option.value ~default:""
-        |> String.split ~on:':'
+  module Failure = struct
+    type domain =
+      | Contract
+      | Environment
+      | Stale_index
+      | Target
+      | Timeout
+      | Protocol
+
+    type t =
+      { domain : domain
+      ; exit_code : int option
+      ; detail : string
+      }
+
+    let domain t = t.domain
+    let exit_code t = t.exit_code
+    let detail t = t.detail
+
+    let domain_to_string = function
+      | Contract -> "contract"
+      | Environment -> "environment"
+      | Stale_index -> "stale-index"
+      | Target -> "target"
+      | Timeout -> "timeout"
+      | Protocol -> "protocol"
+    ;;
+
+    let compact_detail text =
+      let collapsed =
+        text
+        |> String.split_lines
+        |> List.concat_map ~f:(String.split ~on:' ')
+        |> List.filter ~f:(Fn.non String.is_empty)
+        |> String.concat ~sep:" "
       in
-      let%bind process =
+      Sandwalk_core.Utf8.truncate_bytes collapsed ~max_bytes:600
+    ;;
+
+    let classify_exit code detail =
+      let lower = String.lowercase detail in
+      if
+        String.is_substring lower ~substring:"is not set"
+        || String.is_substring lower ~substring:"operation not permitted"
+        || String.is_substring lower ~substring:"could not acquire lock"
+        || String.is_substring lower ~substring:"chromium is unavailable"
+      then Environment
+      else if code = 64
+      then Contract
+      else if code = 75 && String.is_substring lower ~substring:"stale"
+      then Stale_index
+      else if List.mem [ 66; 69; 70; 77; 78; 126; 127 ] code ~equal:Int.equal
+      then Environment
+      else Target
+    ;;
+
+    let format_message ~base t =
+      let tag =
+        match t.exit_code with
+        | Some code -> sprintf "%s, exit %d" (domain_to_string t.domain) code
+        | None -> domain_to_string t.domain
+      in
+      if String.is_empty t.detail
+      then sprintf "%s [%s]." base tag
+      else sprintf "%s [%s]: %s" base tag t.detail
+    ;;
+  end
+
+  let run_json ~executable ?(env = []) ~request ~timeout ~maximum_output_bytes () =
+    let search_path =
+      Sys.getenv "PATH"
+      |> Option.value ~default:""
+      |> String.split ~on:':'
+    in
+    let%bind created =
+      Deferred.Or_error.try_with (fun () ->
         Process.create_exn
           ~env:(`Extend env)
           ~prog_search_path:search_path
           ~stdin:(Yojson.Safe.to_string request)
           ~prog:executable
           ~args:[]
-          ()
-      in
+          ())
+    in
+    match created with
+    | Error error ->
+      Deferred.return
+        (Error
+           { Failure.domain = Environment
+           ; exit_code = None
+           ; detail = Failure.compact_detail (Error.to_string_hum error)
+           })
+    | Ok process ->
       let output = Process.collect_output_and_wait process in
       let%bind timed = Clock.with_timeout timeout output in
-      let%bind output =
-        match timed with
-        | `Result output -> Deferred.return output
-        | `Timeout ->
-          Process.send_signal process Signal.kill;
-          let%map _ = output in
-          failwith "Adapter process timed out"
-      in
-      Core_unix.Exit_or_signal.or_error output.exit_status |> Or_error.ok_exn;
-      if String.length output.stdout > maximum_output_bytes
-      then failwith "Adapter output exceeded its byte limit";
-      Yojson.Safe.from_string output.stdout |> Deferred.return)
+      (match timed with
+       | `Timeout ->
+         Process.send_signal process Signal.kill;
+         let%map _ = output in
+         Error
+           { Failure.domain = Timeout
+           ; exit_code = None
+           ; detail = "adapter process timed out"
+           }
+       | `Result output ->
+         (match output.exit_status with
+          | Error (`Exit_non_zero code) ->
+            let detail = Failure.compact_detail output.stderr in
+            Deferred.return
+              (Error
+                 { Failure.domain = Failure.classify_exit code detail
+                 ; exit_code = Some code
+                 ; detail
+                 })
+          | Error (`Signal signal) ->
+            let stderr_detail = Failure.compact_detail output.stderr in
+            let detail =
+              if String.is_empty stderr_detail
+              then sprintf "terminated by signal %s" (Signal.to_string signal)
+              else
+                sprintf
+                  "terminated by signal %s: %s"
+                  (Signal.to_string signal)
+                  stderr_detail
+            in
+            Deferred.return
+              (Error
+                 { Failure.domain = Environment
+                 ; exit_code = None
+                 ; detail
+                 })
+          | Ok () ->
+            if String.length output.stdout > maximum_output_bytes
+            then
+              Deferred.return
+                (Error
+                   { Failure.domain = Protocol
+                   ; exit_code = None
+                   ; detail = "adapter output exceeded its byte limit"
+                   })
+            else (
+              match Or_error.try_with (fun () -> Yojson.Safe.from_string output.stdout) with
+              | Ok json -> Deferred.return (Ok json)
+              | Error error ->
+                let detail =
+                  let stderr_detail = Failure.compact_detail output.stderr in
+                  if String.is_empty stderr_detail
+                  then
+                    sprintf
+                      "invalid adapter JSON: %s"
+                      (Failure.compact_detail (Error.to_string_hum error))
+                  else stderr_detail
+                in
+                Deferred.return
+                  (Error
+                     { Failure.domain = Protocol
+                     ; exit_code = None
+                     ; detail
+                     }))))
   ;;
 end
 
@@ -580,9 +709,7 @@ module Searxng = struct
            if String.is_empty detail then "SearXNG service helper failed" else detail
          in
          let detail =
-           if String.length detail > 1_000
-           then String.sub detail ~pos:0 ~len:1_000
-           else detail
+           Sandwalk_core.Utf8.truncate_bytes detail ~max_bytes:1_000
          in
          Deferred.return (Or_error.error_string detail)
        | Ok () ->

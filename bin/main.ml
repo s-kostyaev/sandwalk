@@ -1,7 +1,7 @@
 open! Core
 open! Async
 
-let version = "0.6.0"
+let version = "0.7.0"
 
 let about_command =
   Async.Command.async
@@ -191,7 +191,7 @@ let explanation = function
   | "STEP_HAS_REJECTED_FINDINGS" ->
     Some
       ( "At least one current finding review rejected or contradicted the finding."
-      , "Revise the finding and evidence, seal the new revision, and review it again." )
+      , "Revise the finding statement via `sandwalk finding revise` and/or attach stronger evidence, seal the new revision, and review it again." )
   | "STEP_INSUFFICIENT_SOURCES" ->
     Some
       ( "This plan step requires reviewed claim-bearing findings from more distinct sources before completion."
@@ -1059,7 +1059,7 @@ let default_search_query context recommendation =
       ^ " — "
       ^ String.strip (Sandwalk_store.Step_context.objective context)
     in
-    String.prefix query (Int.min 512 (String.length query))
+    Sandwalk_core.Utf8.truncate_bytes query ~max_bytes:512
 ;;
 
 let generic_work_packet
@@ -1142,6 +1142,8 @@ let work_packet
       [ "decision", `String ""
       ; "rejection_reason", `String ""
       ; "replacement_query", `String replacement_query
+      ; "source_root", `String ""
+      ; "source_index", `String ""
       ]
   | "create-excerpt" ->
     base
@@ -1162,6 +1164,8 @@ let work_packet
       ; "line_end", `Null
       ; "rejection_reason", `String ""
       ; "replacement_query", `String replacement_query
+      ; "source_root", `String ""
+      ; "source_index", `String ""
       ]
   | "create-finding" ->
     base
@@ -1190,6 +1194,8 @@ let work_packet
       ; "relation", `String ""
       ; "rejection_reason", `String ""
       ; "replacement_query", `String replacement_query
+      ; "source_root", `String ""
+      ; "source_index", `String ""
       ]
   | "attach-evidence" ->
     base
@@ -1216,6 +1222,8 @@ let work_packet
       ; "relation", `String ""
       ; "rejection_reason", `String ""
       ; "replacement_query", `String replacement_query
+      ; "source_root", `String ""
+      ; "source_index", `String ""
       ]
   | "review-finding" ->
     let finding_review_context =
@@ -1394,20 +1402,32 @@ let json_string_list_member name json =
   | _ -> failwithf "Expected list field %s" name ()
 ;;
 
+let json_optional_string_member name = function
+  | `Assoc fields ->
+    (match List.Assoc.find fields ~equal:String.equal name with
+     | None | Some `Null -> ""
+     | Some (`String value) -> value
+     | Some _ -> failwithf "Expected string field %s" name ())
+  | _ -> failwithf "Expected object containing %s" name ()
+;;
+
 type work_packet_validation_error =
   | Unsupported_protocol
   | Fixed_fields_modified
 
-let validate_work_protocol packet =
-  match
-    json_member_assoc "protocol" packet,
-    json_member_assoc "integrity_md5" packet
-  with
-  | `String "sandwalk.work.v1", `String expected ->
-    let actual = work_packet_integrity packet in
-    if String.equal expected actual
-    then Ok ()
-    else Error Fixed_fields_modified
+let validate_work_protocol = function
+  | `Assoc fields as packet ->
+    (match
+       List.Assoc.find fields "protocol" ~equal:String.equal,
+       List.Assoc.find fields "integrity_md5" ~equal:String.equal
+     with
+     | Some (`String "sandwalk.work.v1"), Some (`String expected) ->
+       let actual = work_packet_integrity packet in
+       if String.equal expected actual
+       then Ok ()
+       else Error Fixed_fields_modified
+     | Some (`String "sandwalk.work.v1"), _ -> Error Fixed_fields_modified
+     | _ -> Error Unsupported_protocol)
   | _ -> Error Unsupported_protocol
 ;;
 
@@ -5338,10 +5358,13 @@ let fetch_command =
                           ()
                       in
                       (match adapter_output with
-                       | Error _ ->
+                       | Error failure ->
                          fail_with_audit
                            ~code:"FETCH_ADAPTER_FAILED"
-                           ~message:"Fetch adapter failed."
+                           ~message:
+                             (Sandwalk_runtime.Adapter.Failure.format_message
+                                ~base:"Fetch adapter failed"
+                                failure)
                        | Ok _ ->
                          let manifest_path =
                            Filename.concat temporary_path "manifest.json"
@@ -5405,6 +5428,28 @@ let fetch_command =
                                   fail_with_audit
                                     ~code:"FETCH_ARTIFACT_ERROR"
                                     ~message:"Fetched primary document is empty."
+                                else (
+                                let%bind actual_document_sha256 =
+                                  Sandwalk_runtime.File_digest.sha256
+                                    ~path:document_path
+                                in
+                                let declared_document_sha256 =
+                                  Sandwalk_protocol.Fetch_adapter.document_sha256
+                                    manifest
+                                in
+                                let sha_matches =
+                                  match actual_document_sha256 with
+                                  | Ok digest ->
+                                    String.equal digest declared_document_sha256
+                                  | Error _ -> false
+                                in
+                                if not sha_matches
+                                then
+                                  fail_with_audit
+                                    ~code:"FETCH_ARTIFACT_ERROR"
+                                    ~message:
+                                      "Fetched primary document SHA-256 does \
+                                       not match its manifest."
                                 else (
                                 let%bind structure_valid =
                                   match
@@ -5562,7 +5607,7 @@ let fetch_command =
                                            ()
                                          |> Sandwalk_protocol.Envelope.render
                                          |> print_endline;
-                                         Deferred.unit)))))))))))))
+                                         Deferred.unit))))))))))))))
 ;;
 
 let snapshot_promote_command =
@@ -5884,6 +5929,27 @@ let excerpt_create_command =
                      ~code:"SNAPSHOT_ARTIFACT_ERROR"
                      ~message:"Could not read bounded snapshot document."
                  | Ok document_input ->
+                   let%bind actual_document_sha256 =
+                     Sandwalk_runtime.File_digest.sha256 ~path:document_path
+                   in
+                   let expected_document_sha256 =
+                     Sandwalk_store.Snapshot_for_excerpt.document_sha256
+                       snapshot
+                   in
+                   let sha_matches =
+                     match actual_document_sha256 with
+                     | Ok digest ->
+                       String.equal digest expected_document_sha256
+                     | Error _ -> false
+                   in
+                   if not sha_matches
+                   then
+                     print_failure_and_exit
+                       ~code:"SNAPSHOT_ARTIFACT_ERROR"
+                       ~message:
+                         "Snapshot primary document SHA-256 no longer matches \
+                          recorded provenance."
+                   else (
                    let%bind text_input =
                      match selection with
                      | `Lines _ -> Deferred.return (Ok None)
@@ -6219,7 +6285,7 @@ let excerpt_create_command =
                                        ()
                                      |> Sandwalk_protocol.Envelope.render
                                      |> print_endline;
-                                     Deferred.unit))))))))))
+                                     Deferred.unit)))))))))))
 ;;
 
 let excerpt_command =
@@ -6490,10 +6556,13 @@ let visual_create_command =
                              ()
                          in
                          (match adapter_output with
-                          | Error _ ->
+                          | Error failure ->
                             fail_with_audit
                               ~code:"VISUAL_RENDER_FAILED"
-                              ~message:"Document page renderer failed."
+                              ~message:
+                                (Sandwalk_runtime.Adapter.Failure.format_message
+                                   ~base:"Document page renderer failed"
+                                   failure)
                           | Ok adapter_output ->
                             (match Sandwalk_protocol.Visual_render.decode adapter_output with
                              | Error _ ->
@@ -7064,10 +7133,13 @@ let index_build_command =
                ()
            in
            match output with
-           | Error _ ->
+           | Error failure ->
              print_failure_and_exit
                ~code:"INDEX_ADAPTER_FAILED"
-               ~message:"Semantic index adapter failed."
+               ~message:
+                 (Sandwalk_runtime.Adapter.Failure.format_message
+                    ~base:"Semantic index adapter failed"
+                    failure)
            | Ok output ->
              (match Sandwalk_protocol.Index_adapter.manifest output with
               | Error _ ->
@@ -7145,6 +7217,15 @@ let is_managed_searxng_adapter adapter =
     ~equal:String.equal
 ;;
 
+let compact_error_detail error =
+  Error.to_string_hum error
+  |> String.split_lines
+  |> List.concat_map ~f:(String.split ~on:' ')
+  |> List.filter ~f:(Fn.non String.is_empty)
+  |> String.concat ~sep:" "
+  |> Sandwalk_core.Utf8.truncate_bytes ~max_bytes:600
+;;
+
 let run_search_adapter ~adapter ~request ~timeout =
   if not (is_managed_searxng_adapter adapter)
   then
@@ -7154,11 +7235,12 @@ let run_search_adapter ~adapter ~request ~timeout =
       ~timeout
       ~maximum_output_bytes:262_144
       ()
-    >>| Result.map_error ~f:(Fn.const `Adapter)
+    >>| Result.map_error ~f:(fun failure -> `Adapter failure)
   else (
     let%bind acquired = Sandwalk_runtime.Searxng.acquire_search_guard () in
     match acquired with
-    | Error _ -> Deferred.return (Error `Service)
+    | Error error ->
+      Deferred.return (Error (`Service (compact_error_detail error)))
     | Ok guard ->
       let release () =
         Sandwalk_runtime.Searxng.release_search_guard guard
@@ -7168,17 +7250,17 @@ let run_search_adapter ~adapter ~request ~timeout =
         Sandwalk_runtime.Searxng.prepare ~search_guard:guard
       in
       (match prepared with
-       | Error _ ->
+       | Error error ->
          let%map () = release () in
-         Error `Service
+         Error (`Service (compact_error_detail error))
        | Ok connection ->
          let%bind lifecycle_released =
            Sandwalk_runtime.Searxng.release_lifecycle guard
          in
          (match lifecycle_released with
-          | Error _ ->
+          | Error error ->
             let%map () = release () in
-            Error `Service
+            Error (`Service (compact_error_detail error))
           | Ok () ->
             let env =
               [ "SANDWALK_SEARXNG_ENDPOINT", Sandwalk_runtime.Searxng.endpoint connection
@@ -7203,16 +7285,18 @@ let run_search_adapter ~adapter ~request ~timeout =
                 ()
             in
             (match output with
-             | Error _ ->
+             | Error failure ->
                let%map () = release () in
-               Error `Adapter
+               Error (`Adapter failure)
              | Ok output ->
                let%bind touched =
                  Sandwalk_runtime.Searxng.touch ~search_guard:guard
                in
                let%bind () = release () in
                (match touched with
-                | Error _ -> Deferred.return (Error `Service)
+                | Error error ->
+                  Deferred.return
+                    (Error (`Service (compact_error_detail error)))
                 | Ok () -> Deferred.return (Ok output))))))
 ;;
 
@@ -7234,7 +7318,7 @@ let run_searxng_service ~action ~arguments =
       |> String.concat ~sep:" "
     in
     let detail =
-      if String.length detail > 1_000 then String.sub detail ~pos:0 ~len:1_000 else detail
+      Sandwalk_core.Utf8.truncate_bytes detail ~max_bytes:1_000
     in
     print_failure_and_exit
       ~code:"SEARCH_SERVICE_FAILED"
@@ -7634,14 +7718,23 @@ let search_command =
                               else 30.))
                     in
                     (match adapter_output with
-                     | Error `Service ->
-                       fail_with_audit
-                         ~code:"SEARCH_SERVICE_FAILED"
-                         ~message:"SearXNG service preparation failed."
-                     | Error `Adapter ->
+                     | Error (`Service detail) ->
+                       let message =
+                         if String.is_empty detail
+                         then "SearXNG service preparation failed [environment]."
+                         else
+                           sprintf
+                             "SearXNG service preparation failed [environment]: %s"
+                             detail
+                       in
+                       fail_with_audit ~code:"SEARCH_SERVICE_FAILED" ~message
+                     | Error (`Adapter failure) ->
                        fail_with_audit
                          ~code:"SEARCH_ADAPTER_FAILED"
-                         ~message:"Search adapter failed."
+                         ~message:
+                           (Sandwalk_runtime.Adapter.Failure.format_message
+                              ~base:"Search adapter failed"
+                              failure)
                      | Ok adapter_output ->
                        (match
                           ( Sandwalk_protocol.Search_adapter.results adapter_output
@@ -7922,7 +8015,7 @@ let report_block_preview text =
   in
   if String.length compact <= 160
   then compact
-  else String.prefix compact 157 ^ "..."
+  else Sandwalk_core.Utf8.truncate_bytes compact ~max_bytes:157 ^ "..."
 ;;
 
 let report_validation_error = function
@@ -7939,17 +8032,20 @@ let report_validation_error = function
   | Missing_citation (ordinal, text) ->
     ( "REPORT_BLOCK_UNCITED"
     , sprintf
-        "Report block %d has no citation. Block preview: %S Blank lines separate \
+        "Report block %d has no citation. Block preview: %s Blank lines separate \
          blocks; add a current [cite:step-key/finding-key] token to this \
          factual block, or start it with [synthesis] only for clearly labeled \
          author synthesis grounded in the report's cited findings."
         ordinal
-        (report_block_preview text) )
+        (Sandwalk_core.Utf8.quote (report_block_preview text)) )
   | Empty_synthesis ordinal ->
     ( "REPORT_EMPTY_SYNTHESIS"
     , sprintf "Synthesis block %d must include text after [synthesis]." ordinal )
   | Invalid_citation reference ->
-    "REPORT_CITATION_SYNTAX", sprintf "Invalid citation token near %S." reference
+    ( "REPORT_CITATION_SYNTAX"
+    , sprintf
+        "Invalid citation token near %s."
+        (Sandwalk_core.Utf8.quote reference) )
 ;;
 
 let finding_create_command =
@@ -8719,10 +8815,10 @@ let finding_review_command =
                | _ -> Error Sandwalk_protocol.Finding_review.Invalid_review
              in
              (match decoded with
-              | Error _ ->
+              | Error error ->
                 print_failure_and_exit
                   ~code:"INVALID_FINDING_REVIEW"
-                  ~message:"Finding review JSON is invalid or unsupported."
+                  ~message:(Sandwalk_protocol.Finding_review.error_message error)
               | Ok review ->
                 let started_at = Time_float_unix.now () in
                 let%bind invocation_id =
@@ -8901,6 +8997,217 @@ let finding_review_command =
                          Deferred.unit))))))
 ;;
 
+let finding_revise_command =
+  Async.Command.async
+    ~summary:"Revise a finding's claim text into a new draft revision."
+    (let%map_open.Command slug_text =
+       flag "--slug" (required string) ~doc:"SLUG Workspace slug"
+     and directory_prefix =
+       flag "--directory-prefix" (optional string) ~doc:"PATH Workspace parent"
+     and finding_text =
+       flag "--finding" (required string) ~doc:"STEP/KEY Finding reference"
+     and claim_file =
+       flag "--claim-file" (required string) ~doc:"PATH Bounded revised claim statement"
+     and claim_text =
+       flag "--claim" (required string) ~doc:"CLAIM Active execution claim"
+     in
+     fun () ->
+       let finding =
+         match String.lsplit2 finding_text ~on:'/' with
+         | Some (step, key) ->
+           (match
+              Sandwalk_core.Plan_step.Key.of_string step,
+              Sandwalk_core.Finding_key.of_string key
+            with
+            | Ok step, Some key -> Some (step, key)
+            | _ -> None)
+         | None -> None
+       in
+       match
+         Sandwalk_core.Slug.of_string slug_text,
+         finding,
+         Sandwalk_core.Claim_id.of_string claim_text
+       with
+       | Error error, _, _ ->
+         print_failure_and_exit
+           ~code:"INVALID_SLUG"
+           ~message:(Sandwalk_core.Slug.Error.message error)
+       | _, None, _ ->
+         print_failure_and_exit
+           ~code:"INVALID_FINDING"
+           ~message:"Finding reference must be STEP/KEY."
+       | _, _, None ->
+         print_failure_and_exit
+           ~code:"INVALID_CLAIM"
+           ~message:"Claim identifier is invalid."
+       | Ok slug, Some (step_key, finding_key), Some claim_id ->
+         let directory_prefix =
+           Sandwalk_runtime.resolve_directory_prefix
+             ~command_line:directory_prefix
+         in
+         let workspace =
+           Sandwalk_runtime.Workspace.resolve ~directory_prefix ~slug
+         in
+         let%bind input =
+           Sandwalk_runtime.File_input.read
+             ~path:claim_file
+             ~maximum_bytes:Sandwalk_core.Finding_claim.maximum_bytes
+         in
+         (match input with
+          | Error _ ->
+            print_failure_and_exit
+              ~code:"FINDING_CLAIM_FILE_ERROR"
+              ~message:"Could not read a bounded non-empty finding claim file."
+          | Ok input ->
+            (match
+               Sandwalk_core.Finding_claim.create
+                 (Sandwalk_runtime.File_input.content input)
+             with
+             | Error Sandwalk_core.Finding_claim.Empty ->
+               print_failure_and_exit
+                 ~code:"FINDING_CLAIM_EMPTY"
+                 ~message:"Finding claim cannot be empty."
+             | Error (Sandwalk_core.Finding_claim.Too_large _) ->
+               print_failure_and_exit
+                 ~code:"FINDING_CLAIM_TOO_LARGE"
+                 ~message:"Finding claim exceeds the bounded size limit."
+             | Ok finding_claim ->
+               let started_at = Time_float_unix.now () in
+               let%bind invocation_id =
+                 In_thread.run (fun () ->
+                   Sandwalk_runtime.invocation_id ~now:started_at)
+               in
+               let step = Sandwalk_core.Plan_step.Key.to_string step_key in
+               let key = Sandwalk_core.Finding_key.to_string finding_key in
+               let reference = step ^ "/" ^ key in
+               let arguments =
+                 `Assoc
+                   [ "slug", `String (Sandwalk_core.Slug.to_string slug)
+                   ; "directory_prefix", `String directory_prefix
+                   ; "finding", `String reference
+                   ; "claim", `String (Sandwalk_core.Claim_id.to_string claim_id)
+                   ; "claim_file", `String claim_file
+                   ]
+               in
+               let append_event
+                     ~kind
+                     ~timestamp
+                     ?(state_changes = [])
+                     ?duration_ms
+                     ?outcome
+                     ?error_code
+                     ()
+                 =
+                 Sandwalk_runtime.Audit.append
+                   ~path:(Sandwalk_runtime.Workspace.events_path workspace)
+                   (Sandwalk_protocol.Audit_event.create
+                      ~invocation_id
+                      ~timestamp
+                      ~kind
+                      ~command:"finding revise"
+                      ~arguments
+                      ~phase:
+                        (Some
+                           (Sandwalk_core.Phase.to_string
+                              Sandwalk_core.Phase.Researching))
+                      ~step
+                      ~raw_argv:(Sys.get_argv () |> Array.to_list)
+                      ~state_changes
+                      ~consumed_references:[ reference ]
+                      ?duration_ms
+                      ?outcome
+                      ?error_code
+                      ())
+               in
+               let%bind started =
+                 append_event
+                   ~kind:`Started
+                   ~timestamp:(Sandwalk_runtime.timestamp_utc started_at)
+                   ()
+               in
+               (match started with
+                | Error _ ->
+                  print_failure_and_exit
+                    ~code:"AUDIT_LOG_ERROR"
+                    ~message:"Could not append workspace audit log."
+                | Ok () ->
+                  let%bind revised =
+                    In_thread.run (fun () ->
+                      Sandwalk_store.revise_finding
+                        ~database_path:
+                          (Sandwalk_runtime.Workspace.database_path workspace)
+                        ~expected_slug:slug
+                        ~claim_id
+                        ~step_key
+                        ~finding_key
+                        ~claim_text:
+                          (Sandwalk_core.Finding_claim.text finding_claim)
+                        ~claim_md5:(Sandwalk_runtime.File_input.md5 input)
+                        ~claim_size:(Sandwalk_runtime.File_input.size input)
+                        ~now:(Sandwalk_runtime.timestamp_utc started_at)
+                        ())
+                  in
+                  let finished_at = Time_float_unix.now () in
+                  let duration_ms =
+                    Time_float.diff finished_at started_at
+                    |> Time_float.Span.to_ms
+                    |> Float.iround_nearest_exn
+                  in
+                  (match revised with
+                   | Error error ->
+                     let code, message = finding_error error in
+                     let%bind logged =
+                       append_event
+                         ~kind:`Failed
+                         ~timestamp:(Sandwalk_runtime.timestamp_utc finished_at)
+                         ~duration_ms
+                         ~outcome:"failure"
+                         ~error_code:code
+                         ()
+                     in
+                     (match logged with
+                      | Error _ ->
+                        print_failure_and_exit
+                          ~code:"AUDIT_LOG_ERROR"
+                          ~message:"Could not append workspace audit log."
+                      | Ok () -> print_failure_and_exit ~code ~message)
+                   | Ok revised ->
+                     let revision =
+                       Sandwalk_store.Create_finding_result.revision revised
+                     in
+                     let%bind logged =
+                       append_event
+                         ~kind:`Finished
+                         ~timestamp:(Sandwalk_runtime.timestamp_utc finished_at)
+                         ~state_changes:
+                           [ `Assoc
+                               [ "entity", `String ("finding." ^ reference)
+                               ; "to", `String (sprintf "draft-rev-%d" revision)
+                               ]
+                           ]
+                         ~duration_ms
+                         ~outcome:"success"
+                         ()
+                     in
+                     (match logged with
+                      | Error _ ->
+                        print_failure_and_exit
+                          ~code:"AUDIT_LOG_ERROR"
+                          ~message:"Could not append workspace audit log."
+                      | Ok () ->
+                        let result =
+                          `Assoc
+                            [ "finding", `String reference
+                            ; "revision", `Int revision
+                            ; "state", `String "draft"
+                            ]
+                        in
+                        Sandwalk_protocol.Envelope.success ~result ()
+                        |> Sandwalk_protocol.Envelope.render
+                        |> print_endline;
+                        Deferred.unit))))))
+;;
+
 let finding_repair_command =
   Async.Command.async
     ~summary:"Reopen a completed finding for evidence repair."
@@ -8908,6 +9215,11 @@ let finding_repair_command =
        flag "--finding" (required string) ~doc:"STEP/KEY Finding reference"
      and reason_path =
        flag "--reason-file" (required string) ~doc:"PATH Bounded repair reason"
+     and claim_file =
+       flag
+         "--claim-file"
+         (optional string)
+         ~doc:"PATH Optional revised bounded claim statement"
      and slug_text =
        flag "--slug" (required string) ~doc:"SLUG Workspace slug"
      and directory_prefix =
@@ -9017,21 +9329,66 @@ let finding_repair_command =
                  ~code:"AUDIT_LOG_ERROR"
                  ~message:"Could not append workspace audit log."
              | Ok () ->
-               let%bind repaired =
-                 In_thread.run (fun () ->
-                   Sandwalk_store.repair_finding
-                     ~database_path:
-                       (Sandwalk_runtime.Workspace.database_path workspace)
-                     ~expected_slug:slug
-                     ~step_key
-                     ~finding_key
-                     ~reason_text:(Sandwalk_runtime.File_input.content input)
-                     ~reason_path
-                     ~reason_md5:(Sandwalk_runtime.File_input.md5 input)
-                     ~reason_size:(Sandwalk_runtime.File_input.size input)
-                     ~now:(Sandwalk_runtime.timestamp_utc started_at)
-                     ())
+               let%bind optional_claim =
+                 match claim_file with
+                 | None -> Deferred.return (Ok None)
+                 | Some path ->
+                   let%map claim_input =
+                     Sandwalk_runtime.File_input.read
+                       ~path
+                       ~maximum_bytes:Sandwalk_core.Finding_claim.maximum_bytes
+                   in
+                   (match claim_input with
+                    | Error _ ->
+                      Error
+                        ( "FINDING_CLAIM_FILE_ERROR"
+                        , "Could not read a bounded non-empty finding claim file." )
+                    | Ok claim_input ->
+                      (match
+                         Sandwalk_core.Finding_claim.create
+                           (Sandwalk_runtime.File_input.content claim_input)
+                       with
+                       | Error Sandwalk_core.Finding_claim.Empty ->
+                         Error
+                           ( "FINDING_CLAIM_EMPTY"
+                           , "Finding claim cannot be empty." )
+                       | Error (Sandwalk_core.Finding_claim.Too_large _) ->
+                         Error
+                           ( "FINDING_CLAIM_TOO_LARGE"
+                           , "Finding claim exceeds the bounded size limit." )
+                       | Ok finding_claim ->
+                         Ok
+                           (Some
+                              ( Sandwalk_core.Finding_claim.text finding_claim
+                              , Sandwalk_runtime.File_input.md5 claim_input
+                              , Sandwalk_runtime.File_input.size claim_input ))))
                in
+               (match optional_claim with
+                | Error (code, message) -> print_failure_and_exit ~code ~message
+                | Ok optional_claim ->
+                  let claim_text, claim_md5, claim_size =
+                    match optional_claim with
+                    | None -> None, None, None
+                    | Some (text, md5, size) -> Some text, Some md5, Some size
+                  in
+                  let%bind repaired =
+                    In_thread.run (fun () ->
+                      Sandwalk_store.repair_finding
+                        ~database_path:
+                          (Sandwalk_runtime.Workspace.database_path workspace)
+                        ~expected_slug:slug
+                        ~step_key
+                        ~finding_key
+                        ~reason_text:(Sandwalk_runtime.File_input.content input)
+                        ~reason_path
+                        ~reason_md5:(Sandwalk_runtime.File_input.md5 input)
+                        ~reason_size:(Sandwalk_runtime.File_input.size input)
+                        ?claim_text
+                        ?claim_md5
+                        ?claim_size
+                        ~now:(Sandwalk_runtime.timestamp_utc started_at)
+                        ())
+                  in
                let finished_at = Time_float_unix.now () in
                let duration_ms =
                  Time_float.diff finished_at started_at
@@ -9119,7 +9476,7 @@ let finding_repair_command =
                        ()
                      |> Sandwalk_protocol.Envelope.render
                      |> print_endline;
-                     Deferred.unit)))))
+                     Deferred.unit))))))
 ;;
 
 let finding_command =
@@ -9128,6 +9485,7 @@ let finding_command =
     [ "attach", finding_attach_command
     ; "create", finding_create_command
     ; "repair", finding_repair_command
+    ; "revise", finding_revise_command
     ; "review", finding_review_command
     ; "seal", finding_seal_command
     ]
@@ -9874,43 +10232,39 @@ let draft_submit_command =
                      ~code:"AUDIT_LOG_ERROR"
                      ~message:"Could not append workspace audit log."
                  | Ok () ->
-                   let%bind written =
-                     Sandwalk_runtime.Atomic_file.write
-                       ~path:output_path
-                       ~temporary_suffix:invocation_id
-                       (Sandwalk_core.Report.markdown report)
+                   let%bind submitted =
+                     In_thread.run (fun () ->
+                       Sandwalk_store.submit_report
+                         ~database_path:
+                           (Sandwalk_runtime.Workspace.database_path workspace)
+                         ~expected_slug:slug
+                         ~report_path:output_path
+                         ~report_text:(Sandwalk_core.Report.markdown report)
+                         ~report_md5:(Sandwalk_runtime.File_input.md5 input)
+                         ~report_size:(Sandwalk_runtime.File_input.size input)
+                         ~blocks
+                         ~now:
+                           (Sandwalk_runtime.timestamp_utc
+                              (Time_float_unix.now ()))
+                         ())
                    in
-                   (match written with
-                    | Error _ ->
-                      fail_with_audit
-                        ~code:"WORKSPACE_IO_ERROR"
-                        ~message:"Could not publish report Markdown."
-                    | Ok () ->
-                      let%bind submitted =
-                        In_thread.run (fun () ->
-                          Sandwalk_store.submit_report
-                            ~database_path:
-                              (Sandwalk_runtime.Workspace.database_path
-                                 workspace)
-                            ~expected_slug:slug
-                            ~report_path:output_path
-                            ~report_text:
-                              (Sandwalk_core.Report.markdown report)
-                            ~report_md5:
-                              (Sandwalk_runtime.File_input.md5 input)
-                            ~report_size:
-                              (Sandwalk_runtime.File_input.size input)
-                            ~blocks
-                            ~now:
-                              (Sandwalk_runtime.timestamp_utc
-                                 (Time_float_unix.now ()))
-                            ())
+                   (match submitted with
+                    | Error error ->
+                      let code, message = report_error error in
+                      fail_with_audit ~code ~message
+                    | Ok submitted ->
+                      let%bind written =
+                        Sandwalk_runtime.Atomic_file.write
+                          ~path:output_path
+                          ~temporary_suffix:invocation_id
+                          (Sandwalk_core.Report.markdown report)
                       in
-                      (match submitted with
-                       | Error error ->
-                         let code, message = report_error error in
-                         fail_with_audit ~code ~message
-                       | Ok submitted ->
+                      (match written with
+                       | Error _ ->
+                         fail_with_audit
+                           ~code:"WORKSPACE_IO_ERROR"
+                           ~message:"Could not publish report Markdown."
+                       | Ok () ->
                          let finished_at = Time_float_unix.now () in
                          let duration_ms =
                            Time_float.diff finished_at started_at
@@ -10350,62 +10704,59 @@ let finalize_command =
                      ~code:"AUDIT_LOG_ERROR"
                      ~message:"Could not append workspace audit log."
                  | Ok () ->
-                   let%bind sources_written =
-                     Sandwalk_runtime.Atomic_file.write
-                       ~path:sources_path
-                       ~temporary_suffix:invocation_id
-                       sources
+                   let final_report_md5 =
+                     Md5.digest_string final_report |> Md5.to_hex
                    in
-                   (match sources_written with
-                    | Error _ ->
-                      fail_with_audit
-                        ~code:"WORKSPACE_IO_ERROR"
-                        ~message:"Could not publish sources bibliography."
-                    | Ok () ->
-                      let%bind report_written =
+                   let sources_md5 =
+                     Md5.digest_string sources |> Md5.to_hex
+                   in
+                   let%bind completed =
+                     In_thread.run (fun () ->
+                       Sandwalk_store.finalize_workspace
+                         ~database_path:
+                           (Sandwalk_runtime.Workspace.database_path workspace)
+                         ~expected_slug:slug
+                         ~report_revision:
+                           (Sandwalk_store.Finalization_state.report_revision
+                              state)
+                         ~final_report_md5
+                         ~sources_md5
+                         ~source_count:
+                           (Sandwalk_core.Final_report.source_count rendered)
+                         ~now:
+                           (Sandwalk_runtime.timestamp_utc
+                              (Time_float_unix.now ()))
+                         ())
+                   in
+                   (match completed with
+                    | Error error ->
+                      let code, message = finalize_error error in
+                      fail_with_audit ~code ~message
+                    | Ok phase ->
+                      let%bind sources_written =
                         Sandwalk_runtime.Atomic_file.write
-                          ~path:report_path
+                          ~path:sources_path
                           ~temporary_suffix:invocation_id
-                          final_report
+                          sources
                       in
-                      (match report_written with
+                      (match sources_written with
                        | Error _ ->
                          fail_with_audit
                            ~code:"WORKSPACE_IO_ERROR"
-                           ~message:"Could not publish final report."
+                           ~message:"Could not publish sources bibliography."
                        | Ok () ->
-                         let final_report_md5 =
-                           Md5.digest_string final_report |> Md5.to_hex
+                         let%bind report_written =
+                           Sandwalk_runtime.Atomic_file.write
+                             ~path:report_path
+                             ~temporary_suffix:invocation_id
+                             final_report
                          in
-                         let sources_md5 =
-                           Md5.digest_string sources |> Md5.to_hex
-                         in
-                         let%bind completed =
-                           In_thread.run (fun () ->
-                             Sandwalk_store.finalize_workspace
-                               ~database_path:
-                                 (Sandwalk_runtime.Workspace.database_path
-                                    workspace)
-                               ~expected_slug:slug
-                               ~report_revision:
-                                 (Sandwalk_store.Finalization_state
-                                  .report_revision
-                                    state)
-                               ~final_report_md5
-                               ~sources_md5
-                               ~source_count:
-                                 (Sandwalk_core.Final_report.source_count
-                                    rendered)
-                               ~now:
-                                 (Sandwalk_runtime.timestamp_utc
-                                    (Time_float_unix.now ()))
-                               ())
-                         in
-                         (match completed with
-                          | Error error ->
-                            let code, message = finalize_error error in
-                            fail_with_audit ~code ~message
-                          | Ok phase ->
+                         (match report_written with
+                          | Error _ ->
+                            fail_with_audit
+                              ~code:"WORKSPACE_IO_ERROR"
+                              ~message:"Could not publish final report."
+                          | Ok () ->
                             let finished_at = Time_float_unix.now () in
                             let duration_ms =
                               Time_float.diff finished_at started_at
@@ -10667,10 +11018,13 @@ let export_pdf_command =
                         ()
                      in
                      (match adapter_output with
-                      | Error _ ->
+                      | Error failure ->
                         fail_with_audit
                           ~code:"EXPORT_ADAPTER_FAILED"
-                          ~message:"PDF export adapter failed."
+                          ~message:
+                            (Sandwalk_runtime.Adapter.Failure.format_message
+                               ~base:"PDF export adapter failed"
+                               failure)
                       | Ok _ ->
                         let manifest_path =
                           Filename.concat temporary_path "manifest.json"
@@ -11523,9 +11877,6 @@ let apply_command =
               ~code:"INVALID_WORK_PACKET"
               ~message:(work_packet_parse_error_message error)
           | Ok (packet, slug, directory_prefix, workspace) ->
-            let action = json_string_member "action" packet in
-            let fixed = json_member_assoc "fixed" packet in
-            let editable = json_member_assoc "editable" packet in
             let workspace_arguments arguments =
               arguments
               @ [ "--slug"
@@ -11554,7 +11905,7 @@ let apply_command =
                 if String.is_empty reason
                 then failwith "A rejection reason is required";
                 let reason_path = input_path ^ "-rejection.md" in
-                let replacement_query =
+                let replacement_search =
                   if String.equal decision "restart-search"
                   then (
                     let query =
@@ -11563,265 +11914,312 @@ let apply_command =
                     in
                     if String.is_empty query
                     then failwith "A replacement search query is required";
-                    Some query)
+                    let source_root =
+                      json_optional_string_member "source_root" editable
+                      |> String.strip
+                    in
+                    let source_index =
+                      json_optional_string_member "source_index" editable
+                      |> String.strip
+                    in
+                    if String.length source_root > 4_096
+                    then failwith "Source root is too long";
+                    if String.length source_index > 4_096
+                    then failwith "Source index is too long";
+                    if
+                      (not (String.is_empty source_root))
+                      && not (String.is_empty source_index)
+                    then
+                      failwith
+                        "Source root and source index are mutually exclusive";
+                    Some (query, source_root, source_index))
                   else None
                 in
-                ( `Reject (kind, reference, claim, replacement_query)
+                ( `Reject (kind, reference, claim, replacement_search)
                 , Some (reason_path, reason) )
-              | _ -> failwith "Decision must be accept or reject"
+              | other ->
+                failwithf
+                  "Invalid decision %S; allowed values are accept, reject, or \
+                   restart-search"
+                  other
+                  ()
             in
             let prepared =
               Or_error.try_with (fun () ->
-                match action with
-                | "run-command" ->
-                  let arguments = json_string_list_member "arguments" fixed in
-                  `Commands [ arguments ], None
-                | "search" ->
-                  let query = json_string_member "query" editable |> String.strip in
-                  if String.is_empty query
-                  then failwith "Search query must not be empty";
-                  let source_root =
-                    json_string_member "source_root" editable |> String.strip
-                  in
-                  let source_index =
-                    json_string_member "source_index" editable |> String.strip
-                  in
-                  if String.length source_root > 4_096
-                  then failwith "Source root is too long";
-                  if String.length source_index > 4_096
-                  then failwith "Source index is too long";
-                  if
-                    (not (String.is_empty source_root))
-                    && not (String.is_empty source_index)
-                  then failwith "Source root and source index are mutually exclusive";
-                  let command =
-                    workspace_arguments
-                      ([ "search"
-                       ; "--claim"
-                       ; json_string_member "claim" fixed
-                       ; "--query"
-                       ; query
-                       ]
-                       @
-                       if String.is_empty source_root
-                       then
-                         (if String.is_empty source_index
-                          then []
-                          else [ "--source-index"; source_index ])
-                       else [ "--source-root"; source_root ])
-                  in
-                  `Commands [ command ], None
-                | "fetch" ->
-                  let claim = json_string_member "claim" fixed in
-                  let hit = json_string_member "hit" fixed in
-                  reject_or_accept
-                    ~editable
-                    ~kind:"hit"
-                    ~reference:hit
-                    ~claim
-                    ~accept_commands:
-                      [ workspace_arguments [ "fetch"; "--claim"; claim; hit ] ]
-                | "create-excerpt" ->
-                  let claim = json_string_member "claim" fixed in
-                  let snapshot = json_string_member "snapshot" fixed in
-                  let accept_commands =
-                    match json_string_member "decision" editable with
-                    | "accept" ->
-                      let first = json_int_member "line_start" editable in
-                      let last = json_int_member "line_end" editable in
-                      if first < 1 || last < first
-                      then failwith "Invalid inclusive excerpt line range";
-                      [ workspace_arguments
-                          [ "excerpt"
-                          ; "create"
-                          ; "--claim"
-                          ; claim
-                          ; "--snapshot"
-                          ; snapshot
-                          ; "--lines"
-                          ; sprintf "%d:%d" first last
-                          ]
-                      ]
-                    | _ -> []
-                  in
-                  reject_or_accept
-                    ~editable
-                    ~kind:"snapshot"
-                    ~reference:snapshot
-                    ~claim
-                    ~accept_commands
-                | "create-finding" ->
-                  let claim = json_string_member "claim" fixed in
-                  let excerpt = json_string_member "candidate_excerpt" fixed in
-                  (match json_string_member "decision" editable with
-                   | "reject" | "restart-search" ->
-                     reject_or_accept
-                       ~editable
-                       ~kind:"excerpt"
-                       ~reference:excerpt
-                       ~claim
-                       ~accept_commands:[]
-                   | _ ->
-                     let relation = json_string_member "relation" editable in
-                     if
-                       Option.is_none
-                         (Sandwalk_core.Finding_relation.of_string relation)
-                     then failwith "Invalid evidence relation";
-                     let statement = json_string_member "statement" editable in
-                     if String.is_empty (String.strip statement)
-                     then failwith "Finding statement must not be empty";
-                     let key = json_string_member "key" editable in
-                     let step = json_string_member "step" fixed in
-                     let finding = step ^ "/" ^ key in
-                     let statement_path = input_path ^ ".md" in
-                     ignore
-                       (reject_or_accept
-                          ~editable
-                          ~kind:"excerpt"
-                          ~reference:excerpt
-                          ~claim
-                          ~accept_commands:[]);
-                     ( `Commands
-                         [ workspace_arguments
-                             [ "finding"
-                             ; "create"
-                             ; "--step"
-                             ; step
-                             ; "--claim"
-                             ; claim
-                             ; "--key"
-                             ; key
-                             ; "--claim-file"
-                             ; statement_path
-                             ]
-                         ; workspace_arguments
-                             [ "finding"
-                             ; "attach"
-                             ; "--claim"
-                             ; claim
-                             ; "--finding"
-                             ; finding
-                             ; "--excerpt"
-                             ; excerpt
-                             ; "--relation"
-                             ; relation
-                             ]
-                         ; workspace_arguments
-                             [ "finding"
-                             ; "seal"
-                             ; "--claim"
-                             ; claim
-                             ; "--finding"
-                             ; finding
-                             ]
+                let action = json_string_member "action" packet in
+                let phase_text = json_string_member "phase" packet in
+                let fixed = json_member_assoc "fixed" packet in
+                let editable = json_member_assoc "editable" packet in
+                let operation, input =
+                  match action with
+                  | "run-command" ->
+                    let arguments = json_string_list_member "arguments" fixed in
+                    `Commands [ arguments ], None
+                  | "search" ->
+                    let query = json_string_member "query" editable |> String.strip in
+                    if String.is_empty query
+                    then failwith "Search query must not be empty";
+                    let source_root =
+                      json_string_member "source_root" editable |> String.strip
+                    in
+                    let source_index =
+                      json_string_member "source_index" editable |> String.strip
+                    in
+                    if String.length source_root > 4_096
+                    then failwith "Source root is too long";
+                    if String.length source_index > 4_096
+                    then failwith "Source index is too long";
+                    if
+                      (not (String.is_empty source_root))
+                      && not (String.is_empty source_index)
+                    then failwith "Source root and source index are mutually exclusive";
+                    let command =
+                      workspace_arguments
+                        ([ "search"
+                         ; "--claim"
+                         ; json_string_member "claim" fixed
+                         ; "--query"
+                         ; query
                          ]
-                     , Some (statement_path, statement) ))
-                | "attach-evidence" ->
-                  let claim = json_string_member "claim" fixed in
-                  let finding = json_string_member "finding" fixed in
-                  let excerpt = json_string_member "candidate_excerpt" fixed in
-                  let accept_commands =
-                    match json_string_member "decision" editable with
-                    | "accept" ->
-                      let relation = json_string_member "relation" editable in
-                      if
-                        Option.is_none
-                          (Sandwalk_core.Finding_relation.of_string relation)
-                      then failwith "Invalid evidence relation";
-                      [ workspace_arguments
-                          [ "finding"
-                          ; "attach"
-                          ; "--claim"
-                          ; claim
-                          ; "--finding"
-                          ; finding
-                          ; "--excerpt"
-                          ; excerpt
-                          ; "--relation"
-                          ; relation
-                          ]
-                      ; workspace_arguments
-                          [ "finding"
-                          ; "seal"
-                          ; "--claim"
-                          ; claim
-                          ; "--finding"
-                          ; finding
-                          ]
-                      ]
-                    | _ -> []
-                  in
-                  reject_or_accept
-                    ~editable
-                    ~kind:"excerpt"
-                    ~reference:excerpt
-                    ~claim
-                    ~accept_commands
-                | "review-finding" ->
-                  let review = json_member_assoc "review" editable in
-                  let review_path = input_path ^ ".json" in
-                  ( `Commands
-                      [ workspace_arguments
-                          [ "finding"
-                          ; "review"
-                          ; "--claim"
-                          ; json_string_member "claim" fixed
-                          ; "--finding"
-                          ; json_string_member "finding" fixed
-                          ; "--review-file"
-                          ; review_path
-                          ]
-                      ]
-                  , Some (review_path, Yojson.Safe.to_string review ^ "\n") )
-                | "submit-report" ->
-                  let report = json_string_member "report_markdown" editable in
-                  if String.is_empty (String.strip report)
-                  then failwith "Report Markdown must not be empty";
-                  let report_path = input_path ^ ".md" in
-                  ( `Commands
-                      [ workspace_arguments
-                          [ "draft"
-                          ; "submit"
-                          ; "--report-file"
-                          ; report_path
-                          ]
-                      ]
-                  , Some (report_path, report) )
-                | "review-report" ->
-                  let revision = json_int_member "report_revision" fixed in
-                  let reviews = json_member_assoc "reviews" editable in
-                  let review_path = input_path ^ ".json" in
-                  let review =
-                    `Assoc
-                      [ "protocol", `String "sandwalk.report-review.v1"
-                      ; "report_revision", `Int revision
-                      ; "blocks", reviews
-                      ]
-                  in
-                  ( `Commands
-                      [ workspace_arguments
-                          [ "draft"
-                          ; "review"
-                          ; "--review-file"
-                          ; review_path
-                          ]
-                      ]
-                  , Some (review_path, Yojson.Safe.to_string review ^ "\n") )
-                | _ -> failwith "Unsupported work packet action")
+                         @
+                         if String.is_empty source_root
+                         then
+                           (if String.is_empty source_index
+                            then []
+                            else [ "--source-index"; source_index ])
+                         else [ "--source-root"; source_root ])
+                    in
+                    `Commands [ command ], None
+                  | "fetch" ->
+                    let claim = json_string_member "claim" fixed in
+                    let hit = json_string_member "hit" fixed in
+                    reject_or_accept
+                      ~editable
+                      ~kind:"hit"
+                      ~reference:hit
+                      ~claim
+                      ~accept_commands:
+                        [ workspace_arguments [ "fetch"; "--claim"; claim; hit ] ]
+                  | "create-excerpt" ->
+                    let claim = json_string_member "claim" fixed in
+                    let snapshot = json_string_member "snapshot" fixed in
+                    let accept_commands =
+                      match json_string_member "decision" editable with
+                      | "accept" ->
+                        let first = json_int_member "line_start" editable in
+                        let last = json_int_member "line_end" editable in
+                        if first < 1 || last < first
+                        then failwith "Invalid inclusive excerpt line range";
+                        [ workspace_arguments
+                            [ "excerpt"
+                            ; "create"
+                            ; "--claim"
+                            ; claim
+                            ; "--snapshot"
+                            ; snapshot
+                            ; "--lines"
+                            ; sprintf "%d:%d" first last
+                            ]
+                        ]
+                      | _ -> []
+                    in
+                    reject_or_accept
+                      ~editable
+                      ~kind:"snapshot"
+                      ~reference:snapshot
+                      ~claim
+                      ~accept_commands
+                  | "create-finding" ->
+                    let claim = json_string_member "claim" fixed in
+                    let excerpt = json_string_member "candidate_excerpt" fixed in
+                    (match json_string_member "decision" editable with
+                     | "reject" | "restart-search" ->
+                       reject_or_accept
+                         ~editable
+                         ~kind:"excerpt"
+                         ~reference:excerpt
+                         ~claim
+                         ~accept_commands:[]
+                     | _ ->
+                       let relation = json_string_member "relation" editable in
+                       if
+                         Option.is_none
+                           (Sandwalk_core.Finding_relation.of_string relation)
+                       then
+                         failwithf
+                           "Invalid evidence relation %S; allowed values are \
+                            supports, contradicts, qualifies, or context"
+                           relation
+                           ();
+                       let statement = json_string_member "statement" editable in
+                       if String.is_empty (String.strip statement)
+                       then failwith "Finding statement must not be empty";
+                       let key = json_string_member "key" editable in
+                       let step = json_string_member "step" fixed in
+                       let finding = step ^ "/" ^ key in
+                       let statement_path = input_path ^ ".md" in
+                       ignore
+                         (reject_or_accept
+                            ~editable
+                            ~kind:"excerpt"
+                            ~reference:excerpt
+                            ~claim
+                            ~accept_commands:[]);
+                       ( `Commands
+                           [ workspace_arguments
+                               [ "finding"
+                               ; "create"
+                               ; "--step"
+                               ; step
+                               ; "--claim"
+                               ; claim
+                               ; "--key"
+                               ; key
+                               ; "--claim-file"
+                               ; statement_path
+                               ]
+                           ; workspace_arguments
+                               [ "finding"
+                               ; "attach"
+                               ; "--claim"
+                               ; claim
+                               ; "--finding"
+                               ; finding
+                               ; "--excerpt"
+                               ; excerpt
+                               ; "--relation"
+                               ; relation
+                               ]
+                           ; workspace_arguments
+                               [ "finding"
+                               ; "seal"
+                               ; "--claim"
+                               ; claim
+                               ; "--finding"
+                               ; finding
+                               ]
+                           ]
+                       , Some (statement_path, statement) ))
+                  | "attach-evidence" ->
+                    let claim = json_string_member "claim" fixed in
+                    let finding = json_string_member "finding" fixed in
+                    let excerpt = json_string_member "candidate_excerpt" fixed in
+                    let accept_commands =
+                      match json_string_member "decision" editable with
+                      | "accept" ->
+                        let relation = json_string_member "relation" editable in
+                        if
+                          Option.is_none
+                            (Sandwalk_core.Finding_relation.of_string relation)
+                        then
+                          failwithf
+                            "Invalid evidence relation %S; allowed values are \
+                             supports, contradicts, qualifies, or context"
+                            relation
+                            ();
+                        [ workspace_arguments
+                            [ "finding"
+                            ; "attach"
+                            ; "--claim"
+                            ; claim
+                            ; "--finding"
+                            ; finding
+                            ; "--excerpt"
+                            ; excerpt
+                            ; "--relation"
+                            ; relation
+                            ]
+                        ; workspace_arguments
+                            [ "finding"
+                            ; "seal"
+                            ; "--claim"
+                            ; claim
+                            ; "--finding"
+                            ; finding
+                            ]
+                        ]
+                      | _ -> []
+                    in
+                    reject_or_accept
+                      ~editable
+                      ~kind:"excerpt"
+                      ~reference:excerpt
+                      ~claim
+                      ~accept_commands
+                  | "review-finding" ->
+                    let review = json_member_assoc "review" editable in
+                    let review_path = input_path ^ ".json" in
+                    ( `Commands
+                        [ workspace_arguments
+                            [ "finding"
+                            ; "review"
+                            ; "--claim"
+                            ; json_string_member "claim" fixed
+                            ; "--finding"
+                            ; json_string_member "finding" fixed
+                            ; "--review-file"
+                            ; review_path
+                            ]
+                        ]
+                    , Some (review_path, Yojson.Safe.to_string review ^ "\n") )
+                  | "submit-report" ->
+                    let report = json_string_member "report_markdown" editable in
+                    if String.is_empty (String.strip report)
+                    then failwith "Report Markdown must not be empty";
+                    let report_path = input_path ^ ".md" in
+                    ( `Commands
+                        [ workspace_arguments
+                            [ "draft"
+                            ; "submit"
+                            ; "--report-file"
+                            ; report_path
+                            ]
+                        ]
+                    , Some (report_path, report) )
+                  | "review-report" ->
+                    let revision = json_int_member "report_revision" fixed in
+                    let reviews = json_member_assoc "reviews" editable in
+                    let review_path = input_path ^ ".json" in
+                    let review =
+                      `Assoc
+                        [ "protocol", `String "sandwalk.report-review.v1"
+                        ; "report_revision", `Int revision
+                        ; "blocks", reviews
+                        ]
+                    in
+                    ( `Commands
+                        [ workspace_arguments
+                            [ "draft"
+                            ; "review"
+                            ; "--review-file"
+                            ; review_path
+                            ]
+                        ]
+                    , Some (review_path, Yojson.Safe.to_string review ^ "\n") )
+                  | other -> failwithf "Unsupported work packet action %S" other ()
+                in
+                action, phase_text, operation, input)
             in
             (match prepared with
-             | Error _ ->
+             | Error error ->
+               let detail =
+                 match Error.to_exn error with
+                 | Failure message -> message
+                 | _ -> compact_error_detail error
+               in
                print_failure_and_exit
                  ~code:"INVALID_WORK_PACKET"
                  ~message:
-                   "Fill every editable field with a valid value and retry apply."
-             | Ok (operation, input) ->
+                   (sprintf
+                      "%s. Fill every editable field with a valid value and \
+                       retry apply."
+                      detail)
+             | Ok (action, phase_text, operation, input) ->
                let started_at = Time_float_unix.now () in
                let%bind invocation_id =
                  In_thread.run (fun () ->
                    Sandwalk_runtime.invocation_id ~now:started_at)
                in
-               let phase_text = json_string_member "phase" packet in
                let append_event
                      ~kind
                      ~timestamp
@@ -11967,15 +12365,23 @@ let apply_command =
                              | Ok _ ->
                                (match replacement_query with
                                 | None -> Deferred.return (Ok ())
-                                | Some query ->
+                                | Some (query, source_root, source_index) ->
+                                  let scope_args =
+                                    if not (String.is_empty source_root)
+                                    then [ "--source-root"; source_root ]
+                                    else if not (String.is_empty source_index)
+                                    then [ "--source-index"; source_index ]
+                                    else []
+                                  in
                                   run_commands
                                     [ workspace_arguments
-                                        [ "search"
-                                        ; "--claim"
-                                        ; claim_text
-                                        ; "--query"
-                                        ; query
-                                        ]
+                                        ([ "search"
+                                         ; "--claim"
+                                         ; claim_text
+                                         ; "--query"
+                                         ; query
+                                         ]
+                                         @ scope_args)
                                     ])
                              | Error error ->
                                let code, message = candidate_error error in
