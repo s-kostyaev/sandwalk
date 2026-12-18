@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-18
+
+### Research rigor and review gates
+
+- Add per-step `--min-sources <N>` support (default `1`, schema v27) to
+  `sandwalk plan add-step` and `sandwalk plan extend`; `sandwalk step complete`
+  now enforces the distinct-source floor across claim-bearing evidence
+  (`STEP_INSUFFICIENT_SOURCES`) and `sandwalk continue` keeps routing to new
+  sources until the floor is met.
+- Add labeled `[synthesis]` report blocks (`[synthesis]` / `> [synthesis]`),
+  rendered deterministically as `**Synthesis:**` on finalization without
+  requiring citation stuffing, while keeping factual blocks cited and rejecting
+  all-synthesis (`REPORT_HAS_NO_CITATIONS`) or empty synthesis blocks
+  (`REPORT_EMPTY_SYNTHESIS`).
+- Make `review-report` work packets self-contained by including
+  `fixed.writer_pack_path` plus each block's `kind` and `citations`, and return
+  actionable validation diagnostics on `INVALID_REPORT_REVIEW` (with
+  `sandwalk explain` coverage for `INVALID_REPORT_REVIEW`,
+  `INVALID_FINDING_REVIEW`, and `STEP_INSUFFICIENT_SOURCES`).
+- Preserve non-ASCII UTF-8 characters (such as Cyrillic) verbatim in rendered
+  `exports/research-plan.md` titles and reasons instead of OCaml byte escapes.
+- Update the `deep-research` skill and design docs with multi-source planning
+  rules, mandatory independent reviewer subagent delegation, domain diversity
+  guidance, and revision-2 repair protocol.
+
+### Web fetch and browser fallback
+
+- Bound `sandwalk-fetch-web` fallback heuristics by extracted Markdown size so
+  substantial static pages containing inline CAPTCHA widgets, mount points, or
+  `<noscript>` banners stay on `curl-pandoc` instead of triggering a false
+  browser fallback.
+- Bump pinned Playwright in `sandwalk-playwright-render` to `1.65.2`, harden
+  non-public host/IP checks, support proxy-isolated sandboxes when direct DNS is
+  blocked while keeping full local DNS checks whenever DNS is available, and add
+  an automatic `--single-process --no-zygote` retry under macOS Seatbelt
+  `MachPortRendezvousServer` restrictions.
+
 ## 0.5.0 — 2026-12-18
 
 ### Web search
