@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "playwright==1.55.0",
+#   "playwright==1.65.2",
 # ]
 # ///
 """Render one public web page in a bounded, ephemeral Chromium context."""
@@ -137,7 +137,7 @@ async def render(args: argparse.Namespace) -> None:
             browser: Browser = await manager.chromium.launch(headless=True)
         except Exception as error:
             raise RuntimeError(
-                "Chromium is unavailable; run `uv run --with playwright==1.55.0 "
+                "Chromium is unavailable; run `uv run --with playwright==1.65.2 "
                 "playwright install chromium`"
             ) from error
         chromium_version = browser.version

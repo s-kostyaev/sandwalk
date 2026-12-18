@@ -69,7 +69,7 @@ Install only the runtime tools needed by the source and export adapters you
 use. The browser fallback additionally needs its matching Chromium runtime:
 
 ```console
-uv run --with playwright==1.55.0 playwright install chromium
+uv run --with playwright==1.65.2 playwright install chromium
 ```
 
 ## Runtime Tools
@@ -123,7 +123,7 @@ type is used:
   before drafting.
 - `uv` for the pinned Playwright browser fallback. Install its matching
   Chromium runtime once with
-  `uv run --with playwright==1.55.0 playwright install chromium`.
+  `uv run --with playwright==1.65.2 playwright install chromium`.
 - `yt-dlp` for YouTube caption snapshots.
 - [`xberg`](https://github.com/xberg-io/xberg) for the optional explicit fast
   local-document adapter. Sandwalk's current profile is tested with Xberg
