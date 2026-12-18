@@ -188,6 +188,23 @@ starting Chromium.
 
   $ test ! -e static-playwright.log
 
+Substantial static articles whose raw HTML includes inline CAPTCHA widgets,
+embedded mount points, or noscript notices stay on curl-pandoc without falling
+back to Chromium.
+
+  $ mkdir web-static-widgets-output
+  $ CURL_FAKE_STATIC_WITH_WIDGETS=1 PANDOC_FAKE_LARGE_DOCUMENT=1 \
+  >   PLAYWRIGHT_TEST_LOG="$PWD/widgets-playwright.log" \
+  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/article-with-widgets","output_directory":"web-static-widgets-output"}
+  > EOF
+  {"protocol":"sandwalk.fetch-result.v1","manifest":"web-static-widgets-output/manifest.json"}
+
+  $ jq -r '[.adapter.name, (.fallback // null)] | @tsv' web-static-widgets-output/manifest.json
+  curl-pandoc	
+
+  $ test ! -e widgets-playwright.log
+
 Bot challenges and HTML application shells make exactly one browser fallback
 and record the typed reason in the selected manifest.
 
