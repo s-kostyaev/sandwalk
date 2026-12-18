@@ -193,8 +193,10 @@ audio, or captions outside Sandwalk.
    bounded rich-document page visuals. Write narrow findings covering every
    sub-topic named in the step title (or explicitly record unresolved gaps),
    seek corroboration and counter-evidence (`qualifies`, `contradicts`) across
-   independent sources, attach evidence with typed relations, seal each finding
-   revision, and review it against every attached artifact.
+   independent sources—preferring distinct domains and authors rather than
+   multiple pages from the same vendor blog when independent sources exist—attach
+   evidence with typed relations, seal each finding revision, and review it
+   against every attached artifact.
 7. Complete the claim only after its current findings pass review and satisfy
    the step's `--min-sources` coverage requirement. Repeat until all required
    steps complete.
@@ -205,14 +207,19 @@ audio, or captions outside Sandwalk.
 
 ### Independent review
 
-Whenever `continue` produces a `review-finding` or `review-report` packet and
-your harness supports delegating to a fresh subagent or validation worker,
-**delegate the review to an independent worker with no writer chat history**:
+Whenever a sealed finding needs `finding review` or a submitted draft needs
+`draft review`—whether you entered review via `sandwalk continue` or manual CLI
+commands—and your harness supports delegating to a fresh subagent or validation
+worker, **delegate the review to an independent worker with no writer chat
+history**:
 
-- Pass only the path to `artifacts/work/current.json` (which contains fixed
-  evidence paths for `review-finding`, and `writer_pack_path`, block `kind`,
-  and `citations` for `review-report`) and ask the reviewer to inspect those
-  exact artifacts and return verdicts for every field in `editable`.
+- If using manual commands, run `sandwalk continue --slug <slug>` first so
+  `artifacts/work/current.json` materializes the bounded fixed review context
+  (or pass the exact finding claim, excerpt/visual paths, or `writer-pack.md`
+  and report blocks). Pass only `artifacts/work/current.json` (which contains
+  fixed evidence paths for `review-finding`, and `writer_pack_path`, block
+  `kind`, and `citations` for `review-report`) and ask the reviewer to inspect
+  those exact artifacts and return verdicts for every field in `editable`.
 - The reviewer must reject (`unsupported` or `contradicted`) or downgrade
   (`partially-supported`) any finding or `factual` report block whose material
   claims exceed its exact cited evidence or stuff claims onto an unrelated
