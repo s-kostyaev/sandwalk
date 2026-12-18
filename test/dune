@@ -10,6 +10,9 @@
   ../adapters/ddgr-search
   ../adapters/searxng-search
   ../adapters/searxng-service
+  ../adapters/exa-search
+  ../adapters/tavily-search
+  ../adapters/serper-search
   ../adapters/ugrep-search
   ../adapters/texiq-search
   ../adapters/qmd-index

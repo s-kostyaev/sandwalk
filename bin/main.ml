@@ -1,7 +1,7 @@
 open! Core
 open! Async
 
-let version = "0.4.0"
+let version = "0.5.0"
 
 let about_command =
   Async.Command.async
@@ -7350,7 +7350,11 @@ let search_command =
                   then "sandwalk-search-qmd"
                   else if Option.is_some source_root
                   then "sandwalk-search-ugrep"
-                  else "sandwalk-search-searxng")
+                  else (
+                    match Sys.getenv "SANDWALK_SEARCH_ADAPTER" with
+                    | Some value when not (String.is_empty (String.strip value))
+                      -> String.strip value
+                    | _ -> "sandwalk-search-searxng"))
            in
            let claim_id =
              match claim_text with

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-18
+
+### Web search
+
+- Add bundled hosted web-search API adapters implementing `sandwalk.search.v1`
+  and `sandwalk.search-results.v1`: `sandwalk-search-exa` (`EXA_API_KEY`),
+  `sandwalk-search-tavily` (`TAVILY_API_KEY`), and `sandwalk-search-serper`
+  (`SERPER_API_KEY`), with bounded UTF-8 truncation and sanitized non-secret
+  provenance.
+- Support `SANDWALK_SEARCH_ADAPTER` to select the default web search adapter
+  when `--adapter`, `--source-root`, and `--source-index` are not passed.
+- Update `test/check_searxng_service.py` for Python 3.15 `importlib`
+  compatibility and add deterministic mock-HTTP cram tests for the new search
+  adapters.
+
 ## 0.4.0 — 2026-08-14
 
 ### Visual evidence

@@ -370,14 +370,22 @@ locators. Schema 23 adds the requested local source root to search provenance;
 for a QMD search this field contains the authorized semantic-index directory.
 
 The default web search connector is the bundled `sandwalk-search-searxng`
-adapter. It talks to a user-owned SearXNG service through the same versioned
+adapter unless overridden by `SANDWALK_SEARCH_ADAPTER` or an explicit
+`--adapter`. It talks to a user-owned SearXNG service through the same versioned
 JSON protocol and never exposes the service's raw response to the agent. The
 service may be managed by Sandwalk or supplied as an external endpoint.
+
+Optional API-backed web search connectors (`sandwalk-search-exa`,
+`sandwalk-search-tavily`, and `sandwalk-search-serper`) implement the same
+`sandwalk.search.v1` / `sandwalk.search-results.v1` protocol using
+`EXA_API_KEY`, `TAVILY_API_KEY`, or `SERPER_API_KEY` from the process
+environment. They record only sanitized non-secret provenance (`name`,
+`protocol_version`, optional `mode`, and `endpoint_origin`).
 
 The bundled ddgr connector remains available only as an explicit fallback:
 callers must select it with `--adapter sandwalk-search-ddgr` (or the
 corresponding configuration). A SearXNG failure is an explicit search error;
-Sandwalk never silently falls back to ddgr.
+Sandwalk never silently falls back to ddgr or another web adapter.
 
 Both connectors accept:
 

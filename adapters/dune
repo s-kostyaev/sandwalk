@@ -3,6 +3,9 @@
  (files
   (searxng-search as sandwalk-search-searxng)
   (searxng-service as sandwalk-searxng-service)
+  (exa-search as sandwalk-search-exa)
+  (tavily-search as sandwalk-search-tavily)
+  (serper-search as sandwalk-search-serper)
   (ddgr-search as sandwalk-search-ddgr)
   (ugrep-search as sandwalk-search-ugrep)
   (texiq-search as sandwalk-search-texiq)
