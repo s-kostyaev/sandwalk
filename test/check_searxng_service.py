@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import fcntl
 import importlib.machinery
+import importlib.util
 import json
 import subprocess
 import sys
@@ -14,7 +15,12 @@ from pathlib import Path
 
 
 def load(path: Path):
-    return importlib.machinery.SourceFileLoader("sandwalk_searxng_service", str(path)).load_module()
+    loader = importlib.machinery.SourceFileLoader("sandwalk_searxng_service", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
 def atomic_json(path: Path, value: dict) -> None:

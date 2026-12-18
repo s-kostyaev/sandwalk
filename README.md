@@ -89,6 +89,11 @@ type is used:
 - Python 3.10 or newer for the SearXNG service lifecycle helper and watchdog.
 - `ddgr` for the explicit fallback web-search adapter. Sandwalk does not fall
   back to ddgr automatically when SearXNG fails.
+- Optional API-backed web-search adapters (`sandwalk-search-exa`,
+  `sandwalk-search-tavily`, and `sandwalk-search-serper`), requiring
+  `EXA_API_KEY`, `TAVILY_API_KEY`, or `SERPER_API_KEY` respectively. Select one
+  per call with `--adapter` or make it the default web-search adapter for
+  `sandwalk search` and `sandwalk apply` by setting `SANDWALK_SEARCH_ADAPTER`.
 - [`texiq`](https://github.com/s-kostyaev/texiq) for local GNU Info and active
   Emacs Info manuals. Search with `--adapter sandwalk-search-texiq`; matching
   `info://texiq/` hits select `sandwalk-fetch-texiq` automatically.

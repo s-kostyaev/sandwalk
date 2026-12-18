@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Sandwalk search adapter for the Tavily Search API."""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_ENDPOINT = "https://api.tavily.com"
+VALID_DEPTHS = ("basic", "advanced")
+MAX_RESPONSE_BYTES = 1_048_576
+ORIGIN_RE = re.compile(r"^https?://[^/@?#\s]+$")
+URL_RE = re.compile(r"^https?://")
+
+
+def fail(code: int, message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.exit(code)
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def clean_text(value: object, max_bytes: int) -> str:
+    if value is None:
+        return ""
+    text = re.sub(r"[\r\n\t]+", " ", str(value)).strip()
+    return truncate_utf8(text, max_bytes)
+
+
+def parse_request() -> tuple[str, int]:
+    try:
+        payload = json.loads(sys.stdin.read())
+    except Exception:
+        fail(64, "invalid search request JSON")
+    if not isinstance(payload, dict):
+        fail(64, "search request must be a JSON object")
+    if payload.get("protocol") != "sandwalk.search.v1":
+        fail(64, "unsupported search protocol")
+    query = payload.get("query")
+    if not isinstance(query, str) or not query or len(query.encode("utf-8")) > 2048:
+        fail(64, "search query must contain between 1 and 2048 bytes")
+    limit = payload.get("limit", 10)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 25):
+        fail(64, "search limit must be an integer between 1 and 25")
+    return query, limit
+
+
+def main() -> None:
+    api_key = os.environ.get("TAVILY_API_KEY", "").strip()
+    if not api_key:
+        fail(
+            64,
+            "TAVILY_API_KEY is not set; get a free key at https://app.tavily.com/home",
+        )
+    endpoint = os.environ.get("SANDWALK_TAVILY_ENDPOINT", DEFAULT_ENDPOINT).strip()
+    if not endpoint or len(endpoint.encode("utf-8")) > 512 or not ORIGIN_RE.match(endpoint):
+        fail(64, "Tavily endpoint must be an HTTP(S) origin")
+    depth = os.environ.get("SANDWALK_TAVILY_DEPTH", "basic").strip()
+    if depth not in VALID_DEPTHS:
+        fail(64, f"invalid SANDWALK_TAVILY_DEPTH: expected one of {', '.join(VALID_DEPTHS)}")
+
+    query, limit = parse_request()
+
+    body = json.dumps(
+        {
+            "query": query,
+            "search_depth": depth,
+            "max_results": limit,
+            "include_answer": False,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{endpoint}/search",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "sandwalk-search-tavily/1",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        fail(69, f"Tavily API request failed with HTTP {exc.code}")
+    except Exception:
+        fail(69, "Tavily API request failed")
+
+    if len(raw) > MAX_RESPONSE_BYTES:
+        fail(69, "Tavily API response exceeds 1 MiB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        fail(69, "invalid Tavily API JSON response")
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        fail(69, "invalid Tavily API response shape")
+
+    results = []
+    for item in data["results"]:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not URL_RE.match(url):
+            continue
+        url = truncate_utf8(url.strip(), 2048)
+        if not URL_RE.match(url):
+            continue
+        title = clean_text(item.get("title") or "Untitled", 500) or "Untitled"
+        snippet = clean_text(item.get("content") or item.get("snippet") or "", 1000)
+        results.append({"url": url, "title": title, "snippet": snippet})
+        if len(results) >= limit:
+            break
+
+    envelope = {
+        "protocol": "sandwalk.search-results.v1",
+        "adapter": {
+            "name": "tavily",
+            "protocol_version": 1,
+            "mode": depth,
+            "endpoint_origin": endpoint,
+        },
+        "results": results,
+    }
+    sys.stdout.write(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()
