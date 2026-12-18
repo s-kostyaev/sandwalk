@@ -1,0 +1,4 @@
+interface:
+  display_name: "swq"
+  short_description: "Run stateless search and fetch via Sandwalk adapters"
+  default_prompt: "Use $swq to search the web or local sources and fetch relevant pages."

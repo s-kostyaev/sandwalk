@@ -32,8 +32,29 @@ reject irrelevant or blocked source candidates, and reviewed findings can be
 explicitly reopened before drafting. See [`DESIGN.md`](DESIGN.md) for the
 canonical architecture and invariants.
 
-The portable agent skill is installed under
-`share/sandwalk/skills/deep-research`.
+The portable agent skills are installed under
+`share/sandwalk/skills/deep-research` and `share/sandwalk/skills/swq`.
+
+## Stateless CLI (`swq`)
+
+For quick searches and single-page fetches without creating a research
+workspace, use the bundled `swq` executable. It shares the same adapter
+protocols, defaults, and URL routing as `sandwalk`:
+
+```console
+swq search "typed agents" --limit 5
+SANDWALK_SEARCH_ADAPTER=sandwalk-search-exa swq search "typed agents" --limit 5
+swq fetch "https://example.org/article"
+```
+
+`swq search` defaults to `SANDWALK_SEARCH_ADAPTER` or `sandwalk-search-searxng`
+(the same default as `sandwalk`), and supports `sandwalk-search-exa` (with
+`EXA_API_KEY` and optional `SANDWALK_EXA_TYPE`, default `auto`),
+`sandwalk-search-tavily`, `sandwalk-search-serper`, `sandwalk-search-ddgr`,
+`sandwalk-search-texiq`, `--source-root` (`ugrep+`), and `--source-index`
+(`qmd`). `swq fetch` validates the fetched manifest and SHA-256 and returns
+`document_path` and `document_media_type` instead of dumping the document body
+to stdout.
 
 ## Normalizer choice
 
