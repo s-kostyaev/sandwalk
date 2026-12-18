@@ -58,6 +58,7 @@ module Plan_step : sig
     type t =
       | Empty_title
       | Title_too_long
+      | Invalid_min_sources
     [@@deriving sexp_of]
 
     val message : t -> string
@@ -66,7 +67,8 @@ module Plan_step : sig
   type t
 
   val create
-    :  key:Key.t
+    :  min_sources:int
+    -> key:Key.t
     -> title:string
     -> required:bool
     -> (t, Error.t) Result.t
@@ -74,6 +76,7 @@ module Plan_step : sig
   val key : t -> Key.t
   val title : t -> string
   val required : t -> bool
+  val min_sources : t -> int
 end
 
 module Planning : sig
@@ -130,6 +133,7 @@ module Plan_projection : sig
     :  ?objective:string
     -> ?dependencies:(string * string) list
     -> ?extensions:(int * Plan_step.Key.t * string) list
+    -> ?step_min_sources:(string * int) list
     -> phase:Phase.t
     -> revision:int
     -> validated:bool
@@ -285,6 +289,16 @@ module Writer_pack : sig
 end
 
 module Report : sig
+  module Block_kind : sig
+    type t =
+      | Heading
+      | Factual
+      | Synthesis
+    [@@deriving equal, sexp_of]
+
+    val to_string : t -> string
+  end
+
   type t
   type block
   type citation
@@ -296,6 +310,7 @@ module Report : sig
     | Block_too_large of int
     | No_citations
     | Missing_citation of int * string
+    | Empty_synthesis of int
     | Invalid_citation of string
   [@@deriving sexp_of]
 
@@ -306,6 +321,8 @@ module Report : sig
   val markdown : t -> string
   val blocks : t -> block list
   val block_text : block -> string
+  val block_kind : block -> Block_kind.t
+  val block_kind_of_text : string -> Block_kind.t
   val block_citations : block -> citation list
   val citation_step : citation -> string
   val citation_finding : citation -> string

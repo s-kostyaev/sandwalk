@@ -65,6 +65,11 @@ module Error : sig
     | Step_has_no_findings of string
     | Step_has_unreviewed_findings of string
     | Step_has_rejected_findings of string
+    | Step_insufficient_sources of
+        { step : string
+        ; found : int
+        ; required : int
+        }
     | Finding_repair_wrong_phase of Sandwalk_core.Phase.t
     | Finding_repair_requires_completed_step of string
     | Finding_repair_has_completed_dependents of string
@@ -304,6 +309,7 @@ module Current_report_block : sig
   val ordinal : t -> int
   val block_md5 : t -> string
   val block_text : t -> string
+  val citations : t -> string list
 end
 
 module Finding_review_context : sig
@@ -459,6 +465,7 @@ module Stored_plan_step : sig
   val title : t -> string
   val required : t -> bool
   val position : t -> int
+  val min_sources : t -> int
 end
 
 module Stored_plan_extension : sig

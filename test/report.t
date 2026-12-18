@@ -8,7 +8,7 @@ Prose blocks require typed citations.
   $ sandwalk draft submit \
   >   --slug report-test --directory-prefix workspace \
   >   --report-file uncited.md
-  {"ok":false,"error":{"code":"REPORT_BLOCK_UNCITED","message":"Report block 2 has no citation. Block preview: \"An uncited assertion.\" Blank lines separate blocks; add a current [cite:step-key/finding-key] token to this prose block."}}
+  {"ok":false,"error":{"code":"REPORT_BLOCK_UNCITED","message":"Report block 2 has no citation. Block preview: \"An uncited assertion.\" Blank lines separate blocks; add a current [cite:step-key/finding-key] token to this factual block, or start it with [synthesis] only for clearly labeled author synthesis grounded in the report's cited findings."}}
   [1]
 
 Citation targets must be current, reviewed, and accepted.
@@ -39,6 +39,6 @@ Citation targets must be current, reviewed, and accepted.
 
   $ ./inspect_workspace.exe workspace/report-test/database/sandwalk.sqlite3
   report-test|draft-review
-  26
+  27
   wal
   ok

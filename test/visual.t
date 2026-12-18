@@ -218,7 +218,7 @@ write transaction performs the visual-evidence migration.
   {"ok":true,"result":{"phase":"drafting","writer_pack":"workspace/visual-legacy/exports/writer-pack.md","evidence_count":1}}
   $ ./inspect_workspace.exe workspace/visual-legacy/database/sandwalk.sqlite3
   visual-legacy|drafting
-  26
+  27
   wal
   ok
 

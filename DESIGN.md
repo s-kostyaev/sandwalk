@@ -181,10 +181,10 @@ an atomically regenerated, read-only projection for humans and agents.
 
 ```console
 sandwalk plan set-objective --slug <slug> --file <path>
-sandwalk plan add-step --slug <slug> --key <key> --title <title> [--optional]
+sandwalk plan add-step --slug <slug> --key <key> --title <title> [--optional] [--min-sources <N>]
 sandwalk plan add-dependency --slug <slug> <step> --on <dependency>
 sandwalk plan extend --slug <slug> --key <key> --title <title> \
-  --reason-file <path> [--on <dependency>]...
+  --reason-file <path> [--optional] [--min-sources <N>] [--on <dependency>]...
 sandwalk plan list --slug <slug>
 sandwalk plan validate --slug <slug>
 sandwalk plan seal --slug <slug>
@@ -256,10 +256,16 @@ checkpoint requires the active claim and records semantic recovery state. It
 does not alter claim validity.
 
 Completing a step requires at least one current finding, current semantic
-reviews for every finding, and no `unsupported` or `contradicted` verdicts. It
-atomically marks the step and claim completed. Completing the last required
-step performs the checked `researching → evidence-review` transition; optional
-unfinished steps do not block that transition.
+reviews for every finding, no `unsupported` or `contradicted` verdicts, and
+at least the step's configured `min_sources` (default `1`, added in schema 27)
+distinct logical sources (`snapshots.final_url`) across claim-bearing
+(`relation <> 'context'`) evidence attached to accepted reviewed findings.
+When a step has reviewed findings but fewer distinct sources than
+`min_sources`, `step complete` fails with `STEP_INSUFFICIENT_SOURCES` and
+`continue` routes to unrepresented excerpts, snapshots, unfetched hits, or a
+new search rather than recommending `complete-step`. Completing the last
+required step performs the checked `researching → evidence-review` transition;
+optional unfinished steps do not block that transition.
 
 A bad semantic review discovered before drafting can be repaired explicitly:
 
@@ -936,16 +942,23 @@ sandwalk draft submit --slug <slug> --report-file <path>
 ```
 
 Submission accepts at most 1 MiB of Markdown and splits it at blank lines into
-at most 256 blocks of at most 16 KiB. Heading blocks may be uncited; every prose block must
-contain at least one canonical `[cite:step-key/finding-key]` token. Citation
-targets must name current reviewed findings with `supported` or
-`partially-supported` verdicts. Sandwalk atomically records the report revision
-and blocks, publishes `exports/report.md`, and performs the checked
-`drafting → draft-review` transition.
+at most 256 blocks of at most 16 KiB. Each block has a deterministic kind:
+`heading` (starts with `#`), `synthesis` (starts with `[synthesis]` or
+`> [synthesis]` followed by non-empty prose), or `factual` (all other prose).
+Heading and synthesis blocks may be uncited (and synthesis blocks may also
+reference premise findings via `[cite:...]`); every factual block must contain
+at least one canonical `[cite:step-key/finding-key]` token, and the report
+must contain at least one cited factual block. Citation targets must name
+current reviewed findings with `supported` or `partially-supported` verdicts.
+Sandwalk atomically records the report revision and blocks, publishes
+`exports/report.md`, and performs the checked `drafting → draft-review`
+transition.
 
 An uncited-block failure includes the one-based block ordinal, a bounded
 single-line preview of that exact block, and the blank-line splitting rule so an
-agent can repair the correct paragraph without reconstructing parser behavior.
+agent can repair the correct paragraph—adding a matching citation for factual
+prose or labeling author implications as `[synthesis]`—without reconstructing
+parser behavior or committing citation stuffing.
 
 ```console
 sandwalk draft review --slug <slug> --review-file <path>
@@ -953,7 +966,10 @@ sandwalk draft review --slug <slug> --review-file <path>
 
 The `sandwalk.report-review.v1` JSON protocol binds one validation-agent
 verdict and non-empty summary to the MD5 of every current report block. Missing,
-duplicate, extra, or stale block reviews are rejected. If every verdict is
+duplicate, extra, or stale block reviews are rejected. The `review-report` work
+packet includes `fixed.writer_pack_path` together with each block's `kind` and
+`citations` so an independent validation worker can audit factual support and
+synthesis discipline directly from `current.json`. If every verdict is
 `supported` or `partially-supported`, Sandwalk performs
 `draft-review → finalizing`; any `unsupported` or `contradicted` block performs
 `draft-review → drafting` so a new report revision can be submitted.
@@ -965,9 +981,10 @@ sandwalk finalize --slug <slug>
 ```
 
 Finalization rechecks the current report revision, exact block hashes, accepted
-block reviews, current finding reviews, and source provenance. It replaces
-typed tokens with deterministic numeric citations ordered by first source
-appearance, deduplicates final source URLs, writes `exports/report.md` and
+block reviews, current finding reviews, and source provenance. It renders
+leading `[synthesis]` block markers as `**Synthesis:**`, replaces typed tokens
+with deterministic numeric citations ordered by first source appearance,
+deduplicates final source URLs, writes `exports/report.md` and
 `exports/sources.md`, records their hashes, and performs the checked
 `finalizing → completed` transition. Retrying after a filesystem-only partial
 failure renders from the durable submitted report text rather than from a
