@@ -19,6 +19,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from playwright.async_api import Browser, Request, Route, async_playwright
 
@@ -61,35 +62,111 @@ def arguments() -> argparse.Namespace:
     return args
 
 
+NON_PUBLIC_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".home.arpa",
+    ".localdomain",
+)
+
+
 def public_ip(address: str) -> bool:
     try:
-        return ipaddress.ip_address(address).is_global
+        parsed = ipaddress.ip_address(address)
     except ValueError:
         return False
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped
+    return parsed.is_global
 
 
-async def host_is_public(host: str, cache: dict[str, bool]) -> bool:
-    normalized = host.rstrip(".").casefold()
-    if normalized in cache:
-        return cache[normalized]
-    if normalized == "localhost" or normalized.endswith((".localhost", ".local")):
-        cache[normalized] = False
-        return False
+def literal_ip(host: str) -> str | None:
+    stripped = host.strip("[]")
     try:
-        literal = ipaddress.ip_address(normalized.strip("[]"))
-        result = literal.is_global
+        return str(ipaddress.ip_address(stripped))
     except ValueError:
+        pass
+    try:
+        return str(ipaddress.IPv4Address(socket.inet_aton(stripped)))
+    except OSError:
+        return None
+
+
+def proxy_for_host(scheme: str, host: str) -> str | None:
+    proxies = getproxies_environment()
+    proxy = proxies.get(scheme)
+    if not proxy:
+        return None
+    if proxy_bypass_environment(host, proxies):
+        return None
+    proxy_scheme = urlparse(proxy).scheme.casefold()
+    if proxy_scheme not in {"http", "https", "socks5", "socks5h"}:
+        return None
+    return proxy
+
+
+async def host_is_public(
+    host: str,
+    cache: dict[tuple[str, str], bool],
+    *,
+    scheme: str,
+) -> bool:
+    normalized = host.rstrip(".").casefold()
+    key = (scheme, normalized)
+    if key in cache:
+        return cache[key]
+    if (
+        not normalized
+        or normalized == "localhost"
+        or normalized.endswith(NON_PUBLIC_SUFFIXES)
+    ):
+        cache[key] = False
+        return False
+    ip_text = literal_ip(normalized)
+    if ip_text is not None:
+        result = public_ip(ip_text)
+    elif "." not in normalized:
+        result = False
+    else:
         try:
             records = await asyncio.to_thread(
                 socket.getaddrinfo, normalized, None, type=socket.SOCK_STREAM
             )
         except OSError:
-            result = False
+            result = proxy_for_host(scheme, normalized) is not None
         else:
             addresses = {record[4][0] for record in records}
             result = bool(addresses) and all(public_ip(address) for address in addresses)
-    cache[normalized] = result
+    cache[key] = result
     return result
+
+
+def needs_single_process_retry(error: Exception) -> bool:
+    message = str(error)
+    return "MachPortRendezvousServer" in message or (
+        "bootstrap_check_in" in message and "Permission denied" in message
+    )
+
+
+async def launch_chromium(manager, proxy_server: str | None) -> Browser:
+    options: dict[str, object] = {"headless": True}
+    if proxy_server:
+        options["proxy"] = {"server": proxy_server, "bypass": ""}
+    try:
+        return await manager.chromium.launch(**options)
+    except Exception as error:
+        if needs_single_process_retry(error):
+            return await manager.chromium.launch(
+                **options,
+                args=["--single-process", "--no-zygote"],
+            )
+        if "Executable doesn't exist" in str(error):
+            raise RuntimeError(
+                "Chromium is unavailable; run `uv run --with playwright==1.65.2 "
+                "playwright install chromium`"
+            ) from error
+        raise
 
 
 def classify(text: str) -> str:
@@ -128,18 +205,13 @@ async def render(args: argparse.Namespace) -> None:
         or parsed.password is not None
     ):
         raise ValueError("browser fetch URL must use public HTTP or HTTPS")
-    host_cache: dict[str, bool] = {}
-    if not await host_is_public(parsed.hostname, host_cache):
+    host_cache: dict[tuple[str, str], bool] = {}
+    if not await host_is_public(parsed.hostname, host_cache, scheme=parsed.scheme):
         raise ValueError("browser fetch URL does not resolve to a public address")
+    proxy_server = proxy_for_host(parsed.scheme, parsed.hostname.rstrip(".").casefold())
 
     async with async_playwright() as manager:
-        try:
-            browser: Browser = await manager.chromium.launch(headless=True)
-        except Exception as error:
-            raise RuntimeError(
-                "Chromium is unavailable; run `uv run --with playwright==1.65.2 "
-                "playwright install chromium`"
-            ) from error
+        browser: Browser = await launch_chromium(manager, proxy_server)
         chromium_version = browser.version
         major = chromium_version.split(".", 1)[0]
         context = await browser.new_context(
@@ -172,7 +244,7 @@ async def render(args: argparse.Namespace) -> None:
             if target.scheme not in {"http", "https"} or not target.hostname:
                 await route.abort()
                 return
-            if not await host_is_public(target.hostname, host_cache):
+            if not await host_is_public(target.hostname, host_cache, scheme=target.scheme):
                 await route.abort()
                 return
             await route.continue_()
