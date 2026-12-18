@@ -66,8 +66,8 @@ Simulate a command whose process exited before recording its terminal event.
 
   $ find workspaces/recovery-test/artifacts/resume -name '*.tmp.*'
 
-  $ wc -l < workspaces/recovery-test/logs/events.jsonl
-         5
+  $ wc -l < workspaces/recovery-test/logs/events.jsonl | tr -d ' '
+  5
 
   $ sandwalk resume --slug missing --directory-prefix workspaces
   {"ok":false,"error":{"code":"WORKSPACE_NOT_FOUND","message":"Workspace does not exist."}}

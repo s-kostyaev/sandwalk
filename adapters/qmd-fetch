@@ -71,7 +71,7 @@ case "$original_url" in
   *) printf '%s\n' 'semantic-index source locator is unsupported' >&2; exit 65 ;;
 esac
 if printf '%s' "$original_url" | grep -q '^file://'; then
-  source_path=$(printf '%b' "$(printf '%s' "$encoded_source" | sed 's/%/\\x/g')")
+  source_path=$(printf '%s' "$encoded_source" | perl -pe 's/%([0-9A-Fa-f]{2})/chr(hex($1))/eg')
 else
   source_path=$(printf '%s' "$encoded_source" | base64 --decode)
 fi
