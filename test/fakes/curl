@@ -110,6 +110,20 @@ EOF
   printf 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n' >"$headers"
   [ "$write_out" = true ] &&
     printf '%s' '{"url_effective":"https://example.test/application","http_code":200,"num_redirects":0,"content_type":"text/html"}'
+elif [ "${CURL_FAKE_STATIC_WITH_WIDGETS:-}" = 1 ]; then
+  {
+    printf '%s\n' '<!doctype html><html><head><script>window.__CFG={"captcha_site_key":"6LeTest"};</script></head><body>'
+    printf '%s\n' '<h1>Construction AI overview</h1>'
+    i=0
+    while [ "$i" -lt 80 ]; do
+      printf '%s\n' '<p>Substantial static article prose discussing schedule optimization and safety computer vision.</p>'
+      i=$((i + 1))
+    done
+    printf '%s\n' '<div id="captchas" class="g-recaptcha"></div><div id="root"></div><noscript>Please turn on JavaScript</noscript></body></html>'
+  } >"$output"
+  printf 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n' >"$headers"
+  [ "$write_out" = true ] &&
+    printf '%s' '{"url_effective":"https://example.test/article-with-widgets","http_code":200,"num_redirects":0,"content_type":"text/html"}'
 elif [ "${CURL_FAKE_ARXIV:-}" = 1 ]; then
   case "$url" in
     https://arxiv.org/html/*)

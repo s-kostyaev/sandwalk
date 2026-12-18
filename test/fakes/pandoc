@@ -83,6 +83,15 @@ Six.
 Seven.
 
 Eight.'
+elif [ "${PANDOC_FAKE_LARGE_DOCUMENT:-}" = 1 ]; then
+  output='# Construction AI overview'
+  i=0
+  while [ "$i" -lt 60 ]; do
+    output="$output
+
+Substantial static article prose discussing schedule optimization, BIM integration, and safety computer vision."
+    i=$((i + 1))
+  done
 else
   output='# Fetched title
 

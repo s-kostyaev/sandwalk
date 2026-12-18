@@ -1,7 +1,7 @@
 open! Core
 open! Async
 
-let version = "0.5.0"
+let version = "0.6.0"
 
 let about_command =
   Async.Command.async
@@ -192,6 +192,10 @@ let explanation = function
     Some
       ( "At least one current finding review rejected or contradicted the finding."
       , "Revise the finding and evidence, seal the new revision, and review it again." )
+  | "STEP_INSUFFICIENT_SOURCES" ->
+    Some
+      ( "This plan step requires reviewed claim-bearing findings from more distinct sources before completion."
+      , "Run `sandwalk continue` (or search, fetch, excerpt, create/attach, seal, and review) to add claim-bearing evidence from additional independent sources." )
   | "DRAFT_GATE_FAILED" ->
     Some
       ( "Drafting cannot start until all required research steps and finding reviews pass."
@@ -202,8 +206,12 @@ let explanation = function
       , "Run `sandwalk continue --slug <slug>` once, edit only `editable`, leave `integrity_md5` unchanged, and run the exact returned `apply` command." )
   | "REPORT_BLOCK_UNCITED" ->
     Some
-      ( "A non-heading report block contains no current typed citation token."
-      , "Use the block preview from the failing command. Blank lines delimit blocks; add `[cite:step-key/finding-key]` to that exact prose block." )
+      ( "A factual non-heading report block contains no current typed citation token."
+      , "Use the block preview from the failing command. Blank lines delimit blocks; add `[cite:step-key/finding-key]` for source-backed claims, or start the block with `[synthesis]` only for clearly labeled author synthesis grounded in the report's cited findings (never attach unrelated citations to ungrounded claims)." )
+  | "REPORT_EMPTY_SYNTHESIS" ->
+    Some
+      ( "A synthesis block contains the `[synthesis]` marker with no body text."
+      , "Add concise synthesis prose after `[synthesis]`, or remove the empty block." )
   | "EXPORT_ADAPTER_FAILED" ->
     Some
       ( "The selected export adapter exited unsuccessfully, timed out, or returned invalid JSON."
@@ -220,6 +228,14 @@ let explanation = function
     Some
       ( "The report review does not contain exactly one verdict for every current report block."
       , "Review every block from the current report revision and resubmit the review." )
+  | "INVALID_REPORT_REVIEW" ->
+    Some
+      ( "The report review JSON failed schema or verdict validation."
+      , "Use protocol `sandwalk.report-review.v1`, integer `report_revision`, and one entry per block with exact `ordinal`, 32-char lowercase hex `block_md5` from `current.json`, non-empty `summary`, and `verdict` in `supported` | `partially-supported` | `unsupported` | `contradicted`." )
+  | "INVALID_FINDING_REVIEW" ->
+    Some
+      ( "The finding review JSON failed schema or verdict validation."
+      , "Use `sandwalk.finding-review.v1` (or `v2` with `reviewed_visuals` when visuals are attached) and `verdict` in `supported` | `partially-supported` | `unsupported` | `contradicted`." )
   | "FINALIZE_GATE_FAILED" ->
     Some
       ( "The current report, block reviews, finding reviews, or provenance no longer satisfies the final gate."
@@ -485,7 +501,8 @@ let status_error = function
   | Visual_wrong_phase _
   | Visual_not_found _
   | Finding_visual_limit_exceeded _
-  | Finding_visual_review_incomplete _ ->
+  | Finding_visual_review_incomplete _
+  | Step_insufficient_sources _ ->
     "DATABASE_ERROR", "Could not read workspace database."
 ;;
 
@@ -1285,7 +1302,7 @@ let work_packet
   | "submit-draft" ->
     base
       "submit-report"
-      "Read fixed.writer_pack_path. Fill editable.report_markdown using only current typed citation tokens from that writer pack. Blank lines delimit blocks; every non-heading block, including prose before a list, needs a citation."
+      "Read fixed.writer_pack_path. Fill editable.report_markdown using only current typed citation tokens from that writer pack. Blank lines delimit blocks; every factual non-heading block, including prose before a list, needs a citation matching its claims. Never attach unrelated citations to ungrounded extrapolations: start author synthesis or project-specific implications with `[synthesis]` instead."
       [ "writer_pack_path", `String (Sandwalk_runtime.Workspace.writer_pack_path workspace) ]
       [ "report_markdown", `String "" ]
   | "review-draft" ->
@@ -1298,11 +1315,21 @@ let work_packet
       List.map report_blocks ~f:(fun block ->
         let ordinal = Sandwalk_store.Current_report_block.ordinal block in
         let md5 = Sandwalk_store.Current_report_block.block_md5 block in
+        let text = Sandwalk_store.Current_report_block.block_text block in
+        let kind =
+          Sandwalk_core.Report.block_kind_of_text text
+          |> Sandwalk_core.Report.Block_kind.to_string
+        in
+        let citations =
+          Sandwalk_store.Current_report_block.citations block
+          |> List.map ~f:(fun reference -> `String reference)
+        in
         ( `Assoc
             [ "ordinal", `Int ordinal
             ; "block_md5", `String md5
-            ; ( "text"
-              , `String (Sandwalk_store.Current_report_block.block_text block) )
+            ; "kind", `String kind
+            ; "citations", `List citations
+            ; "text", `String text
             ]
         , `Assoc
             [ "ordinal", `Int ordinal
@@ -1314,8 +1341,10 @@ let work_packet
     in
     base
       "review-report"
-      "Review every fixed context block. Fill verdict and summary for every editable review while preserving ordinals and hashes."
+      "Read fixed.writer_pack_path and audit every block independently against the cited findings and excerpts. For factual blocks, mark unsupported or contradicted if any material claim is missing from the cited findings, overstated, or stuffed onto an unrelated citation. For synthesis blocks, verify they stay grounded in the report's cited findings without introducing unverified external facts. Fill verdict and summary for every editable review while preserving ordinals and hashes."
       [ "report_revision", `Int revision
+      ; ( "writer_pack_path"
+        , `String (Sandwalk_runtime.Workspace.writer_pack_path workspace) )
       ; "context_blocks", `List contexts
       ; ( "allowed_verdicts"
         , `List
@@ -2015,6 +2044,11 @@ let render_plan_state state =
            ( Sandwalk_store.Stored_plan_extension.revision extension
            , Sandwalk_store.Stored_plan_extension.step_key extension
            , Sandwalk_store.Stored_plan_extension.reason extension )))
+    ~step_min_sources:
+      (List.map steps ~f:(fun stored ->
+         ( Sandwalk_store.Stored_plan_step.key stored
+           |> Sandwalk_core.Plan_step.Key.to_string
+         , Sandwalk_store.Stored_plan_step.min_sources stored )))
     ~phase:(Sandwalk_store.Plan_state.phase state)
     ~revision
     ~validated
@@ -2067,6 +2101,13 @@ let plan_add_step_command =
        flag "--title" (required string) ~doc:"TITLE Plan step title"
      and optional =
        flag "--optional" no_arg ~doc:" Mark this plan step as optional"
+     and min_sources =
+       flag
+         "--min-sources"
+         (optional_with_default 1 int)
+         ~doc:
+           "N Minimum distinct sources required in reviewed findings to \
+            complete this step (default: 1)"
      in
      fun () ->
        match
@@ -2082,7 +2123,13 @@ let plan_add_step_command =
            ~code:"INVALID_PLAN_STEP_KEY"
            ~message:(Sandwalk_core.Plan_step.Key.Error.message error)
        | Ok slug, Ok key ->
-         (match Sandwalk_core.Plan_step.create ~key ~title ~required:(not optional) with
+         (match
+            Sandwalk_core.Plan_step.create
+              ~min_sources
+              ~key
+              ~title
+              ~required:(not optional)
+          with
           | Error error ->
             print_failure_and_exit
               ~code:"INVALID_PLAN_STEP"
@@ -2097,15 +2144,20 @@ let plan_add_step_command =
             in
             let arguments =
               `Assoc
-                [ "slug", `String (Sandwalk_core.Slug.to_string slug)
-                ; "directory_prefix", `String directory_prefix
-                ; ( "key"
-                  , `String
-                      (Sandwalk_core.Plan_step.Key.to_string
-                         (Sandwalk_core.Plan_step.key step)) )
-                ; "title", `String (Sandwalk_core.Plan_step.title step)
-                ; "required", `Bool (Sandwalk_core.Plan_step.required step)
-                ]
+                ([ "slug", `String (Sandwalk_core.Slug.to_string slug)
+                 ; "directory_prefix", `String directory_prefix
+                 ; ( "key"
+                   , `String
+                       (Sandwalk_core.Plan_step.Key.to_string
+                          (Sandwalk_core.Plan_step.key step)) )
+                 ; "title", `String (Sandwalk_core.Plan_step.title step)
+                 ; "required", `Bool (Sandwalk_core.Plan_step.required step)
+                 ]
+                 @
+                 if Sandwalk_core.Plan_step.min_sources step > 1
+                 then
+                   [ "min_sources", `Int (Sandwalk_core.Plan_step.min_sources step) ]
+                 else [])
             in
             let%bind database_exists =
               Async.Sys.file_exists_exn
@@ -2271,6 +2323,11 @@ let plan_add_step_command =
                          (Sandwalk_store.Add_plan_step_result.objective added)
                        ~dependencies:
                          (Sandwalk_store.Add_plan_step_result.dependencies added)
+                       ~step_min_sources:
+                         (List.map steps ~f:(fun stored ->
+                            ( Sandwalk_store.Stored_plan_step.key stored
+                              |> Sandwalk_core.Plan_step.Key.to_string
+                            , Sandwalk_store.Stored_plan_step.min_sources stored )))
                        ~phase
                        ~revision
                        ~validated:false
@@ -2341,25 +2398,34 @@ let plan_add_step_command =
                          in
                          let result =
                            `Assoc
-                             [ ( "key"
-                               , `String
-                                   (Sandwalk_core.Plan_step.key step
-                                    |> Sandwalk_core.Plan_step.Key.to_string) )
-                             ; ( "title"
-                               , `String
-                                   (Sandwalk_core.Plan_step.title step) )
-                             ; ( "required"
-                               , `Bool
-                                   (Sandwalk_core.Plan_step.required step) )
-                             ; ( "position"
-                               , `Int
-                                   (Sandwalk_store.Stored_plan_step.position
-                                      stored) )
-                             ; ( "phase"
-                               , `String
-                                   (Sandwalk_core.Phase.to_string phase) )
-                             ; "plan_path", `String plan_path
-                             ]
+                             ([ ( "key"
+                                , `String
+                                    (Sandwalk_core.Plan_step.key step
+                                     |> Sandwalk_core.Plan_step.Key.to_string) )
+                              ; ( "title"
+                                , `String
+                                    (Sandwalk_core.Plan_step.title step) )
+                              ; ( "required"
+                                , `Bool
+                                    (Sandwalk_core.Plan_step.required step) )
+                              ; ( "position"
+                                , `Int
+                                    (Sandwalk_store.Stored_plan_step.position
+                                       stored) )
+                              ]
+                              @ (if Sandwalk_core.Plan_step.min_sources step > 1
+                                 then
+                                   [ ( "min_sources"
+                                     , `Int
+                                         (Sandwalk_core.Plan_step.min_sources
+                                            step) )
+                                   ]
+                                 else [])
+                              @ [ ( "phase"
+                                  , `String
+                                      (Sandwalk_core.Phase.to_string phase) )
+                                ; "plan_path", `String plan_path
+                                ])
                          in
                          Sandwalk_protocol.Envelope.success ~result ()
                          |> Sandwalk_protocol.Envelope.render
@@ -2379,6 +2445,13 @@ let plan_extend_command =
      and title = flag "--title" (required string) ~doc:"TITLE Plan step title"
      and optional =
        flag "--optional" no_arg ~doc:" Mark this plan step as optional"
+     and min_sources =
+       flag
+         "--min-sources"
+         (optional_with_default 1 int)
+         ~doc:
+           "N Minimum distinct sources required in reviewed findings to \
+            complete this step (default: 1)"
      and dependencies =
        flag "--on" (listed string) ~doc:"STEP Existing prerequisite step"
      and reason_path =
@@ -2402,6 +2475,7 @@ let plan_extend_command =
        | Ok slug, Ok key, Ok dependencies ->
          (match
             Sandwalk_core.Plan_step.create
+              ~min_sources
               ~key
               ~title
               ~required:(not optional)
@@ -2683,21 +2757,34 @@ let plan_extend_command =
                              | Ok () ->
                                let result =
                                  `Assoc
-                                   [ "key", `String key_text
-                                   ; ( "title"
-                                     , `String
-                                         (Sandwalk_core.Plan_step.title step) )
-                                   ; ( "required"
-                                     , `Bool
-                                         (Sandwalk_core.Plan_step.required
-                                            step) )
-                                   ; ( "position"
-                                     , `Int
-                                         (Sandwalk_store.Extend_plan_result
-                                          .position
-                                            extended) )
-                                   ; "revision", `Int revision
-                                   ; ( "dependencies"
+                                   ([ "key", `String key_text
+                                    ; ( "title"
+                                      , `String
+                                          (Sandwalk_core.Plan_step.title step) )
+                                    ; ( "required"
+                                      , `Bool
+                                          (Sandwalk_core.Plan_step.required
+                                             step) )
+                                    ; ( "position"
+                                      , `Int
+                                          (Sandwalk_store.Extend_plan_result
+                                           .position
+                                             extended) )
+                                    ]
+                                    @ (if
+                                         Sandwalk_core.Plan_step.min_sources
+                                           step
+                                         > 1
+                                       then
+                                         [ ( "min_sources"
+                                           , `Int
+                                               (Sandwalk_core.Plan_step
+                                                .min_sources
+                                                  step) )
+                                         ]
+                                       else [])
+                                    @ [ "revision", `Int revision
+                                      ; ( "dependencies"
                                      , `List
                                          (List.map
                                             dependency_texts
@@ -2712,7 +2799,7 @@ let plan_extend_command =
                                          (Sandwalk_runtime.Workspace
                                           .research_plan_path
                                             workspace) )
-                                   ]
+                                   ])
                                in
                                Sandwalk_protocol.Envelope.success ~result ()
                                |> Sandwalk_protocol.Envelope.render
@@ -2889,6 +2976,11 @@ let plan_validate_command =
                     ~dependencies:
                       (Sandwalk_store.Validate_plan_result.dependencies
                          validated)
+                    ~step_min_sources:
+                      (List.map steps ~f:(fun stored ->
+                         ( Sandwalk_store.Stored_plan_step.key stored
+                           |> Sandwalk_core.Plan_step.Key.to_string
+                         , Sandwalk_store.Stored_plan_step.min_sources stored )))
                     ~phase
                     ~revision
                     ~validated:true
@@ -3134,6 +3226,11 @@ let plan_seal_command =
                       (Sandwalk_store.Seal_plan_result.objective sealed)
                     ~dependencies:
                       (Sandwalk_store.Seal_plan_result.dependencies sealed)
+                    ~step_min_sources:
+                      (List.map steps ~f:(fun stored ->
+                         ( Sandwalk_store.Stored_plan_step.key stored
+                           |> Sandwalk_core.Plan_step.Key.to_string
+                         , Sandwalk_store.Stored_plan_step.min_sources stored )))
                     ~phase
                     ~revision
                     ~validated:true
@@ -3758,23 +3855,30 @@ let plan_list_command =
                     let steps =
                       Sandwalk_store.Plan_state.steps state
                       |> List.map ~f:(fun step ->
+                        let min_sources =
+                          Sandwalk_store.Stored_plan_step.min_sources step
+                        in
                         `Assoc
-                          [ ( "key"
-                            , `String
-                                (Sandwalk_store.Stored_plan_step.key step
-                                 |> Sandwalk_core.Plan_step.Key.to_string) )
-                          ; ( "title"
-                            , `String
-                                (Sandwalk_store.Stored_plan_step.title step) )
-                          ; ( "required"
-                            , `Bool
-                                (Sandwalk_store.Stored_plan_step.required
-                                   step) )
-                          ; ( "position"
-                            , `Int
-                                (Sandwalk_store.Stored_plan_step.position
-                                   step) )
-                          ])
+                          ([ ( "key"
+                             , `String
+                                 (Sandwalk_store.Stored_plan_step.key step
+                                  |> Sandwalk_core.Plan_step.Key.to_string) )
+                           ; ( "title"
+                             , `String
+                                 (Sandwalk_store.Stored_plan_step.title step) )
+                           ; ( "required"
+                             , `Bool
+                                 (Sandwalk_store.Stored_plan_step.required
+                                    step) )
+                           ; ( "position"
+                             , `Int
+                                 (Sandwalk_store.Stored_plan_step.position
+                                    step) )
+                           ]
+                           @
+                           if min_sources > 1
+                           then [ "min_sources", `Int min_sources ]
+                           else []))
                     in
                     let dependencies =
                       Sandwalk_store.Plan_state.dependencies state
@@ -7722,6 +7826,14 @@ let complete_step_error = function
   | Step_has_rejected_findings step ->
     "STEP_HAS_REJECTED_FINDINGS",
     sprintf "Step %S has unsupported or contradicted findings." step
+  | Step_insufficient_sources { step; found; required } ->
+    ( "STEP_INSUFFICIENT_SOURCES"
+    , sprintf
+        "Step %S requires at least %d distinct source(s) in reviewed \
+         claim-bearing findings, found %d."
+        step
+        required
+        found )
   | error -> claim_error error
 ;;
 
@@ -7828,10 +7940,14 @@ let report_validation_error = function
     ( "REPORT_BLOCK_UNCITED"
     , sprintf
         "Report block %d has no citation. Block preview: %S Blank lines separate \
-         blocks; add a current [cite:step-key/finding-key] token to this prose \
-         block."
+         blocks; add a current [cite:step-key/finding-key] token to this \
+         factual block, or start it with [synthesis] only for clearly labeled \
+         author synthesis grounded in the report's cited findings."
         ordinal
         (report_block_preview text) )
+  | Empty_synthesis ordinal ->
+    ( "REPORT_EMPTY_SYNTHESIS"
+    , sprintf "Synthesis block %d must include text after [synthesis]." ordinal )
   | Invalid_citation reference ->
     "REPORT_CITATION_SYNTAX", sprintf "Invalid citation token near %S." reference
 ;;
@@ -9907,10 +10023,10 @@ let draft_review_command =
                | _ -> Error Sandwalk_protocol.Report_review.Invalid_review
              in
              (match decoded with
-              | Error _ ->
+              | Error error ->
                 print_failure_and_exit
                   ~code:"INVALID_REPORT_REVIEW"
-                  ~message:"Report review JSON is invalid or unsupported."
+                  ~message:(Sandwalk_protocol.Report_review.error_message error)
               | Ok review ->
                 let started_at = Time_float_unix.now () in
                 let%bind invocation_id =

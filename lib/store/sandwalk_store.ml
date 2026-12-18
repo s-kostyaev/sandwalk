@@ -65,6 +65,11 @@ module Error = struct
     | Step_has_no_findings of string
     | Step_has_unreviewed_findings of string
     | Step_has_rejected_findings of string
+    | Step_insufficient_sources of
+        { step : string
+        ; found : int
+        ; required : int
+        }
     | Finding_repair_wrong_phase of Sandwalk_core.Phase.t
     | Finding_repair_requires_completed_step of string
     | Finding_repair_has_completed_dependents of string
@@ -427,12 +432,14 @@ module Current_report_block = struct
     ; ordinal : int
     ; block_md5 : string
     ; block_text : string
+    ; citations : string list
     }
 
   let report_revision t = t.report_revision
   let ordinal t = t.ordinal
   let block_md5 t = t.block_md5
   let block_text t = t.block_text
+  let citations t = t.citations
 end
 
 module Finding_review_context = struct
@@ -638,12 +645,14 @@ module Stored_plan_step = struct
     ; title : string
     ; required : bool
     ; position : int
+    ; min_sources : int
     }
 
   let key t = t.key
   let title t = t.title
   let required t = t.required
   let position t = t.position
+  let min_sources t = t.min_sources
 end
 
 module Stored_plan_extension = struct
@@ -806,7 +815,7 @@ module Workspace_status = struct
   let schema_version t = t.schema_version
 end
 
-let current_schema_version = 26
+let current_schema_version = 27
 
 let check database return_code =
   if Sqlite3.Rc.is_success return_code
@@ -1490,6 +1499,13 @@ PRAGMA user_version = 26;
 |}
 ;;
 
+let migration_v27 =
+  {|
+ALTER TABLE plan_steps ADD COLUMN min_sources INTEGER NOT NULL DEFAULT 1 CHECK (min_sources >= 1);
+PRAGMA user_version = 27;
+|}
+;;
+
 let insert_migration database ~version ~now =
   with_statement
     database
@@ -1691,10 +1707,17 @@ let migrate database ~from_version ~now =
       insert_migration database ~version:25 ~now)
       else Ok ()
     in
-    if from_version < 26
+    let%bind () =
+      if from_version < 26
+      then (
+        let%bind () = execute database migration_v26 in
+        insert_migration database ~version:26 ~now)
+      else Ok ()
+    in
+    if from_version < 27
     then (
-      let%bind () = execute database migration_v26 in
-      insert_migration database ~version:26 ~now)
+      let%bind () = execute database migration_v27 in
+      insert_migration database ~version:27 ~now)
     else Ok ())
 ;;
 
@@ -1832,8 +1855,8 @@ let insert_plan_step database ~step ~position ~now =
   with_statement
     database
     {|
-INSERT INTO plan_steps (step_key, title, position, required, created_at)
-VALUES (?1, ?2, ?3, ?4, ?5)
+INSERT INTO plan_steps (step_key, title, position, required, min_sources, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 |}
     ~f:(fun statement ->
       let open Result.Let_syntax in
@@ -1857,7 +1880,15 @@ VALUES (?1, ?2, ?3, ?4, ?5)
              4
              (if Sandwalk_core.Plan_step.required step then 1 else 0))
       in
-      let%bind () = bind_text database statement 5 now in
+      let%bind () =
+        check
+          database
+          (Sqlite3.bind_int
+             statement
+             5
+             (Sandwalk_core.Plan_step.min_sources step))
+      in
+      let%bind () = bind_text database statement 6 now in
       step_done database statement)
 ;;
 
@@ -1988,35 +2019,44 @@ WHERE singleton = 1
       step_done database statement)
 ;;
 
-let query_plan_steps database =
+let query_plan_steps ~schema_version database =
   let steps = ref [] in
+  let query =
+    if schema_version >= 27
+    then
+      {|
+SELECT step_key, title, required, position, min_sources
+FROM plan_steps
+ORDER BY position
+|}
+    else
+      {|
+SELECT step_key, title, required, position, 1
+FROM plan_steps
+ORDER BY position
+|}
+  in
   let open Result.Let_syntax in
   let%map () =
     check
       database
-      (Sqlite3.exec
-         database
-         {|
-SELECT step_key, title, required, position
-FROM plan_steps
-ORDER BY position
-|}
-         ~cb:(fun row _headers ->
-           match row with
-           | [| Some key; Some title; Some required; Some position |] ->
-             let key =
-               match Sandwalk_core.Plan_step.Key.of_string key with
-               | Ok key -> key
-               | Error _ -> failwith "Invalid persisted plan step key"
-             in
-             steps :=
-               { Stored_plan_step.key = key
-               ; title
-               ; required = String.equal required "1"
-               ; position = Int.of_string position
-               }
-               :: !steps
-           | _ -> failwith "Invalid persisted plan step row"))
+      (Sqlite3.exec database query ~cb:(fun row _headers ->
+         match row with
+         | [| Some key; Some title; Some required; Some position; Some min_sources |] ->
+           let key =
+             match Sandwalk_core.Plan_step.Key.of_string key with
+             | Ok key -> key
+             | Error _ -> failwith "Invalid persisted plan step key"
+           in
+           steps :=
+             { Stored_plan_step.key = key
+             ; title
+             ; required = String.equal required "1"
+             ; position = Int.of_string position
+             ; min_sources = Int.of_string min_sources
+             }
+             :: !steps
+         | _ -> failwith "Invalid persisted plan step row"))
   in
   List.rev !steps
 ;;
@@ -2034,7 +2074,7 @@ let read_plan_steps ?(busy_timeout_ms = 5_000) ~database_path () =
           then Ok []
           else if schema_version > current_schema_version
           then Error (Error.Unsupported_schema_version schema_version)
-          else query_plan_steps database
+          else query_plan_steps ~schema_version database
         with
         | exn -> Error (Error.Database_error (Exn.to_string exn)))
       ~finally:(fun () -> ignore (Sqlite3.db_close database : bool))
@@ -2214,7 +2254,7 @@ let query_plan_state database ~schema_version =
             Ok (Sqlite3.column_int statement 0, None, None)
           | _ -> Error (Error.Database_error "Missing plan metadata"))
   in
-  let%bind steps = query_plan_steps database in
+  let%bind steps = query_plan_steps ~schema_version database in
   let%bind objective =
     if schema_version >= 16 then query_plan_objective database else Ok None
   in
@@ -2899,7 +2939,9 @@ let add_plan_step
               else update_phase database ~phase ~now
             in
             let%bind revision = increment_plan_revision database in
-            let%bind steps = query_plan_steps database in
+            let%bind steps =
+              query_plan_steps ~schema_version:current_schema_version database
+            in
             let%bind objective = query_plan_objective database in
             let%map dependencies = query_plan_dependencies database in
             { Add_plan_step_result.previous_schema_version
@@ -3048,7 +3090,9 @@ INSERT INTO plan_extensions (
             in
             let%bind () = mark_plan_validated database ~revision ~now in
             let%bind () = mark_plan_sealed database ~revision ~now in
-            let%map state = query_plan_state database ~schema_version:19 in
+            let%map state =
+              query_plan_state database ~schema_version:current_schema_version
+            in
             { Extend_plan_result.previous_schema_version
             ; state
             ; position
@@ -3109,7 +3153,9 @@ let validate_plan
               then Ok ()
               else Error (Error.Plan_validation_wrong_phase phase)
             in
-            let%bind steps = query_plan_steps database in
+            let%bind steps =
+              query_plan_steps ~schema_version:current_schema_version database
+            in
             let%bind () =
               if List.is_empty steps then Error Error.Empty_plan else Ok ()
             in
@@ -3188,7 +3234,9 @@ let seal_plan
               |> Result.of_option
                    ~error:(Error.Invalid_persisted_phase phase_text)
             in
-            let%bind steps = query_plan_steps database in
+            let%bind steps =
+              query_plan_steps ~schema_version:current_schema_version database
+            in
             let%bind () =
               if List.is_empty steps then Error Error.Empty_plan else Ok ()
             in
@@ -3844,6 +3892,206 @@ ORDER BY f.finding_key
   List.rev !findings
 ;;
 
+let reviewed_step_sources_sql =
+  {|
+SELECT s.final_url
+FROM findings f
+JOIN finding_reviews r
+  ON r.step_key = f.step_key
+ AND r.finding_key = f.finding_key
+ AND r.revision = f.current_revision
+JOIN finding_evidence fe
+  ON fe.step_key = f.step_key
+ AND fe.finding_key = f.finding_key
+ AND fe.revision = f.current_revision
+JOIN excerpts e ON e.excerpt_ref = fe.excerpt_ref
+JOIN snapshots s ON s.snapshot_ref = e.snapshot_ref
+WHERE f.step_key = ?1
+  AND f.state = 'reviewed'
+  AND r.verdict IN ('supported', 'partially-supported')
+  AND fe.relation <> 'context'
+UNION
+SELECT s.final_url
+FROM findings f
+JOIN finding_reviews r
+  ON r.step_key = f.step_key
+ AND r.finding_key = f.finding_key
+ AND r.revision = f.current_revision
+JOIN finding_visual_evidence fe
+  ON fe.step_key = f.step_key
+ AND fe.finding_key = f.finding_key
+ AND fe.revision = f.current_revision
+JOIN visual_evidence v ON v.visual_ref = fe.visual_ref
+JOIN snapshots s ON s.snapshot_ref = v.snapshot_ref
+WHERE f.step_key = ?1
+  AND f.state = 'reviewed'
+  AND r.verdict IN ('supported', 'partially-supported')
+  AND fe.relation <> 'context'
+|}
+;;
+
+let query_step_source_coverage database step_key =
+  let step = Sandwalk_core.Plan_step.Key.to_string step_key in
+  with_statement
+    database
+    (sprintf
+       {|
+SELECT
+  (SELECT COUNT(*) FROM (%s)),
+  p.min_sources
+FROM plan_steps p
+WHERE p.step_key = ?1
+|}
+       reviewed_step_sources_sql)
+    ~f:(fun statement ->
+      let open Result.Let_syntax in
+      let%bind () = bind_text database statement 1 step in
+      match Sqlite3.step statement with
+      | Sqlite3.Rc.ROW ->
+        Ok (Sqlite3.column_int statement 0, Sqlite3.column_int statement 1)
+      | return_code ->
+        check database return_code |> Result.map ~f:(fun () -> 0, 1))
+;;
+
+let query_first_unrepresented_hit database step_key =
+  with_statement
+    database
+    (sprintf
+       {|
+SELECT h.hit_ref, h.title, h.url, h.snippet
+FROM search_hits h
+JOIN search_queries q ON q.query_id = h.query_id
+LEFT JOIN snapshots s ON s.hit_ref = h.hit_ref
+WHERE q.step_key = ?1 AND s.snapshot_ref IS NULL
+  AND h.url NOT IN (%s)
+  AND NOT EXISTS (
+    SELECT 1 FROM candidate_rejections r
+    WHERE r.step_key = ?1
+      AND r.candidate_kind = 'hit'
+      AND r.candidate_ref = h.hit_ref
+  )
+ORDER BY q.query_id DESC, h.position
+LIMIT 1
+|}
+       reviewed_step_sources_sql)
+    ~f:(fun statement ->
+      let open Result.Let_syntax in
+      let%bind () =
+        bind_text
+          database
+          statement
+          1
+          (Sandwalk_core.Plan_step.Key.to_string step_key)
+      in
+      match Sqlite3.step statement with
+      | Sqlite3.Rc.ROW ->
+        let%map hit_id =
+          Sandwalk_core.Hit_id.of_string (Sqlite3.column_text statement 0)
+          |> Result.of_option
+               ~error:(Error.Database_error "Invalid persisted hit reference")
+        in
+        Some
+          ( hit_id
+          , Sqlite3.column_text statement 1
+          , Sqlite3.column_text statement 2
+          , Sqlite3.column_text statement 3 )
+      | Sqlite3.Rc.DONE -> Ok None
+      | return_code ->
+        check database return_code |> Result.map ~f:(Fn.const None))
+;;
+
+let query_first_unrepresented_snapshot database step_key =
+  with_statement
+    database
+    (sprintf
+       {|
+SELECT s.snapshot_ref, s.artifact_path, s.document_artifact,
+       s.document_media_type
+FROM snapshots s
+LEFT JOIN snapshot_promotions p ON p.snapshot_ref = s.snapshot_ref
+WHERE COALESCE(s.step_key, p.step_key) = ?1
+  AND s.final_url NOT IN (%s)
+  AND NOT EXISTS (
+    SELECT 1 FROM candidate_rejections r
+    WHERE r.step_key = ?1
+      AND r.candidate_kind = 'snapshot'
+      AND r.candidate_ref = s.snapshot_ref
+  )
+ORDER BY s.rowid
+LIMIT 1
+|}
+       reviewed_step_sources_sql)
+    ~f:(fun statement ->
+      let open Result.Let_syntax in
+      let%bind () =
+        bind_text
+          database
+          statement
+          1
+          (Sandwalk_core.Plan_step.Key.to_string step_key)
+      in
+      match Sqlite3.step statement with
+      | Sqlite3.Rc.ROW ->
+        let%map snapshot_id =
+          Sandwalk_core.Snapshot_id.of_string
+            (Sqlite3.column_text statement 0)
+          |> Result.of_option
+               ~error:
+                 (Error.Database_error "Invalid persisted snapshot reference")
+        in
+        Some
+          ( snapshot_id
+          , Sqlite3.column_text statement 1
+          , Sqlite3.column_text statement 2
+          , Sqlite3.column_text statement 3 )
+      | Sqlite3.Rc.DONE -> Ok None
+      | return_code ->
+        check database return_code |> Result.map ~f:(Fn.const None))
+;;
+
+let query_first_unrepresented_excerpt database step_key =
+  with_statement
+    database
+    (sprintf
+       {|
+SELECT e.excerpt_ref, e.artifact_path
+FROM excerpts e
+JOIN snapshots s ON s.snapshot_ref = e.snapshot_ref
+WHERE e.step_key = ?1
+  AND s.final_url NOT IN (%s)
+  AND NOT EXISTS (
+    SELECT 1 FROM candidate_rejections r
+    WHERE r.step_key = ?1
+      AND r.candidate_kind = 'excerpt'
+      AND r.candidate_ref = e.excerpt_ref
+  )
+ORDER BY e.rowid
+LIMIT 1
+|}
+       reviewed_step_sources_sql)
+    ~f:(fun statement ->
+      let open Result.Let_syntax in
+      let%bind () =
+        bind_text
+          database
+          statement
+          1
+          (Sandwalk_core.Plan_step.Key.to_string step_key)
+      in
+      match Sqlite3.step statement with
+      | Sqlite3.Rc.ROW ->
+        let%map excerpt_id =
+          Sandwalk_core.Excerpt_id.of_string (Sqlite3.column_text statement 0)
+          |> Result.of_option
+               ~error:
+                 (Error.Database_error "Invalid persisted excerpt reference")
+        in
+        Some (excerpt_id, Sqlite3.column_text statement 1)
+      | Sqlite3.Rc.DONE -> Ok None
+      | return_code ->
+        check database return_code |> Result.map ~f:(Fn.const None))
+;;
+
 let query_research_guidance database =
   let open Result.Let_syntax in
   let%bind active_claims = query_active_claims database in
@@ -3926,10 +4174,52 @@ let query_research_guidance database =
        Error (Error.Invalid_step_state state)
      | None ->
        if not (List.is_empty findings)
-       then
-         Ok
-           (Research_guidance.Complete_step
-              { claim_id; step_key })
+       then (
+         let%bind distinct_sources, min_sources =
+           query_step_source_coverage database step_key
+         in
+         if distinct_sources >= min_sources
+         then Ok (Research_guidance.Complete_step { claim_id; step_key })
+         else (
+           let%bind excerpt =
+             query_first_unrepresented_excerpt database step_key
+           in
+           match excerpt with
+           | Some (excerpt_id, excerpt_path) ->
+             Ok
+               (Research_guidance.Create_finding
+                  { claim_id; step_key; excerpt_id; excerpt_path })
+           | None ->
+             let%bind snapshot =
+               query_first_unrepresented_snapshot database step_key
+             in
+             (match snapshot with
+              | Some
+                  ( snapshot_id
+                  , artifact_path
+                  , document_artifact
+                  , document_media_type ) ->
+                Ok
+                  (Research_guidance.Create_excerpt
+                     { claim_id
+                     ; step_key
+                     ; snapshot_id
+                     ; document_path =
+                         Filename.concat artifact_path document_artifact
+                     ; document_media_type
+                     })
+              | None ->
+                let%bind hit =
+                  query_first_unrepresented_hit database step_key
+                in
+                (match hit with
+                 | Some (hit_id, title, url, snippet) ->
+                   Ok
+                     (Research_guidance.Fetch
+                        { claim_id; step_key; hit_id; title; url; snippet })
+                 | None ->
+                   let%map query = query_step_title database step_key in
+                   Research_guidance.Search { claim_id; step_key; query }))))
        else (
          let%bind excerpt = query_first_excerpt database step_key in
          match excerpt with
@@ -3998,7 +4288,7 @@ let read_current_report_blocks
                 (Sqlite3.exec
                    database
                    {|
-SELECT b.report_revision, b.ordinal, b.block_md5, b.block_text
+SELECT b.report_revision, b.ordinal, b.block_md5, b.block_text, b.citations_json
 FROM report_blocks b
 JOIN reports r ON r.revision = b.report_revision
 WHERE r.current = 1
@@ -4006,13 +4296,27 @@ ORDER BY b.ordinal
 |}
                    ~cb:(fun row _headers ->
                      match row with
-                     | [| Some revision; Some ordinal; Some md5; Some text |] ->
+                     | [| Some revision
+                        ; Some ordinal
+                        ; Some md5
+                        ; Some text
+                        ; Some citations_json
+                       |] ->
+                       let citations =
+                         match Yojson.Safe.from_string citations_json with
+                         | `List items ->
+                           List.map items ~f:(function
+                             | `String reference -> reference
+                             | _ -> failwith "Invalid persisted report citation")
+                         | _ -> failwith "Invalid persisted report citations"
+                       in
                        blocks :=
                          { Current_report_block.report_revision =
                              Int.of_string revision
                          ; ordinal = Int.of_string ordinal
                          ; block_md5 = md5
                          ; block_text = text
+                         ; citations
                          }
                          :: !blocks
                      | _ -> failwith "Invalid persisted report block"))
@@ -7633,7 +7937,16 @@ WHERE f.step_key = ?1
               then Error (Error.Step_has_unreviewed_findings step)
               else if rejected > 0
               then Error (Error.Step_has_rejected_findings step)
-              else Ok ()
+              else (
+                let%bind found, required =
+                  query_step_source_coverage database step_key
+                in
+                if found < required
+                then
+                  Error
+                    (Error.Step_insufficient_sources
+                       { step; found; required })
+                else Ok ())
             in
             let%bind () =
               with_statement

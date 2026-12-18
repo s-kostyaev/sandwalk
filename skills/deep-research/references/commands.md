@@ -14,10 +14,11 @@ sandwalk recon add-observation --slug <slug> --text-file <observation.md>
 sandwalk recon finish --slug <slug> --summary-file <summary.md>
 
 sandwalk plan set-objective --slug <slug> --file <objective.md>
-sandwalk plan add-step --slug <slug> --key <step> --title <title>
+sandwalk plan add-step --slug <slug> --key <step> --title <title> \
+  [--optional] [--min-sources <N>]
 sandwalk plan add-dependency <step> --slug <slug> --on <prerequisite>
 sandwalk plan extend --slug <slug> --key <new-step> --title <title> \
-  --reason-file <reason.md> [--on <prerequisite>]
+  --reason-file <reason.md> [--optional] [--min-sources <N>] [--on <prerequisite>]
 sandwalk plan list --slug <slug>
 sandwalk plan validate --slug <slug>
 sandwalk plan seal --slug <slug>
@@ -25,7 +26,10 @@ sandwalk plan seal --slug <slug>
 
 Reconnaissance is optional: adding the first plan step advances a newly
 initialized workspace to planning. Use lowercase hyphenated step and finding
-keys. Add all dependency edges before validation.
+keys. Add all dependency edges before validation. Use `--min-sources <N>`
+(default `1`; use `2` or `3` for open-ended/comparative research steps) to
+require reviewed claim-bearing findings from at least `N` distinct sources
+before the step can complete.
 
 After sealing, use `plan extend` only for a newly discovered direction. It
 atomically records one new step and its reason without changing existing steps.
@@ -220,13 +224,20 @@ must include at least one current token copied from that pack:
 [cite:step-key/finding-key]
 ```
 
-Blank lines delimit report blocks. Headings may be uncited; every other block,
-including a lead-in sentence before a list, needs a citation. A
-`REPORT_BLOCK_UNCITED` response includes a bounded preview of the exact block
-to repair.
+Blank lines delimit report blocks. Headings may be uncited; every factual prose
+block, including a lead-in sentence before a list, needs a citation matching
+its claims. For clearly labeled author synthesis or project-specific
+implications grounded in the report's cited findings, start a separate block
+with `[synthesis]` (or `> [synthesis]`) instead of attaching unrelated
+citations; `finalize` renders `[synthesis]` as `**Synthesis:**`. A report must
+still contain at least one cited factual block. A `REPORT_BLOCK_UNCITED`
+response includes a bounded preview of the exact block to repair.
 
 `draft submit` returns the report revision and an ordered list of block MD5
-hashes. Review every block exactly once:
+hashes. `continue` exposes `writer_pack_path` along with each block's `kind`
+(`heading`, `factual`, or `synthesis`) and `citations` so an independent
+reviewer can audit every block directly from `current.json`. Review every block
+exactly once:
 
 ```json
 {

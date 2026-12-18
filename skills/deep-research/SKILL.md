@@ -176,29 +176,88 @@ audio, or captions outside Sandwalk.
    document, never from memory or search snippets, before recording the
    objective or sealing the plan.
 3. Record the objective, an append-only step plan, and dependency edges;
-   validate and seal the plan. Then enter the continuation loop.
+   validate and seal the plan. Set `--min-sources 2` (or `3` for broad,
+   comparative, or state-of-the-art steps) on `plan add-step` and `plan extend`
+   whenever a step answers an open-ended or multi-perspective question; keep the
+   default `--min-sources 1` only for narrow single-document, single-spec, or
+   single-manual lookups. Then enter the continuation loop.
 4. Claim one eligible step. When parallel workers are available, give each
    worker a different claim. Otherwise process steps sequentially.
 5. Search, select relevant hit identifiers from the JSON response, fetch those
    hits, and read only the necessary portions of the returned immutable
-   primary documents.
+   primary documents. Reject off-domain, superficial, or low-quality candidates
+   instead of accepting the first hit. For papers, specs, and technical case
+   studies, inspect substantive methodology, evaluation numbers, limitations,
+   and trade-offs—not only an opening abstract paragraph.
 6. Create exact excerpts and, only when material visual content requires it,
-   bounded rich-document page visuals. Write narrow findings, attach evidence
-   with typed relations, seal each finding revision, and review it against every
-   attached artifact.
-   Prefer an independent validation worker; with one worker, perform the review
-   as a separate evidence-only pass.
-7. Complete the claim only after its current findings pass review. Repeat until
-   all required steps complete.
-8. Prepare the writer pack, draft using only its typed citation tokens, submit
-   the report, review every hashed block, and finalize. When the user requests
-   a PDF, run `sandwalk export pdf --slug <slug>` after completion.
+   bounded rich-document page visuals. Write narrow findings covering every
+   sub-topic named in the step title (or explicitly record unresolved gaps),
+   seek corroboration and counter-evidence (`qualifies`, `contradicts`) across
+   independent sources—preferring distinct domains and authors rather than
+   multiple pages from the same vendor blog when independent sources exist—attach
+   evidence with typed relations, seal each finding revision, and review it
+   against every attached artifact.
+7. Complete the claim only after its current findings pass review and satisfy
+   the step's `--min-sources` coverage requirement. Repeat until all required
+   steps complete.
+8. Prepare the writer pack, draft a substantive report synthesizing concrete
+   details, trade-offs, and limitations using only its typed citation tokens,
+   submit the report, review every hashed block, and finalize. When the user
+   requests a PDF, run `sandwalk export pdf --slug <slug>` after completion.
 
-Report blocks are separated by blank lines. Every non-heading block needs a
-current citation token, including short lead-in prose before a list. When
-Sandwalk reports `REPORT_BLOCK_UNCITED`, use the returned block preview to edit
-that exact block inside `editable.report_markdown`; do not repair a separate
-draft file and do not guess the ordinal.
+### Independent review
+
+Whenever a sealed finding needs `finding review` or a submitted draft needs
+`draft review`—whether you entered review via `sandwalk continue` or manual CLI
+commands—and your harness supports delegating to a fresh subagent or validation
+worker, **delegate the review to an independent worker with no writer chat
+history**:
+
+- If using manual commands, run `sandwalk continue --slug <slug>` first so
+  `artifacts/work/current.json` materializes the bounded fixed review context.
+  Always pass `artifacts/work/current.json` to the reviewer (it provides
+  `fixed.allowed_verdicts`, `block_md5`, fixed evidence paths for
+  `review-finding`, and `writer_pack_path`, block `kind`, and `citations` for
+  `review-report`) so the reviewer uses the exact allowed verdicts
+  (`supported`, `partially-supported`, `unsupported`, `contradicted`) and never
+  invents custom labels like `"ok"`.
+- The reviewer must reject (`unsupported` or `contradicted`) or downgrade
+  (`partially-supported`) any finding or `factual` report block whose material
+  claims exceed its exact cited evidence or stuff claims onto an unrelated
+  citation, and must reject any `synthesis` block that introduces unverified
+  external facts.
+- Apply the reviewer's exact verdicts. If a report reviewer marks any block
+  `unsupported` or `contradicted`, **submit those verdicts first** via
+  `sandwalk apply` / `sandwalk draft review` so Sandwalk transitions back to
+  `drafting`, then edit and submit a new complete report revision (`revision 2`)
+  and re-review it—never edit a local draft file and approve the old revision 1.
+
+When no worker delegation is available, run a dedicated adversarial
+evidence-only pass: re-read the exact excerpt/visual files or
+`exports/writer-pack.md` fresh and apply the same strict rejection criteria
+before filling `editable`.
+
+### Citation-safe drafting and labeled synthesis
+
+Report blocks are separated by blank lines. Headings may be uncited. Every
+ordinary (`factual`) prose block—including short lead-in prose before a
+list—must include at least one current `[cite:step-key/finding-key]` token that
+directly supports every material claim in that block.
+
+Never commit **citation stuffing**: do not attach `[cite:...]` to claims about
+the user's own project, architecture analogies, or extrapolations that the cited
+source never mentions. When adding author synthesis, cross-finding trade-offs,
+or project-specific implications, put them in a separate block starting with
+`[synthesis]` (or `> [synthesis]`), grounded in the report's cited findings
+without introducing new unverified external facts. Sandwalk allows `[synthesis]`
+blocks alongside cited factual blocks, renders `[synthesis]` as `**Synthesis:**`
+at finalization, and marks them `kind: "synthesis"` during `draft review`.
+
+When Sandwalk reports `REPORT_BLOCK_UNCITED`, use the returned block preview to
+edit that exact block inside `editable.report_markdown`—either cite the matching
+finding for factual prose or convert clearly labeled author implications into a
+`[synthesis]` block; do not repair a separate draft file and do not guess the
+ordinal.
 
 On interruption, use the continuation loop. Use `sandwalk resume` only when
 you need its richer crash diagnostics or bounded recovery report. Do not edit
@@ -206,7 +265,9 @@ the SQLite database, projections, snapshots, excerpts, or audit log.
 
 ## Guardrails
 
-- Keep claims narrower than their evidence.
+- Keep claims narrower than their evidence, and never stuff citations onto
+  ungrounded extrapolations or project analogies (use `[synthesis]` blocks for
+  clearly labeled author synthesis).
 - Preserve source disagreement using `contradicts` or `qualifies`; never erase
   it to force consensus.
 - Cite exact excerpts or inspected immutable visual pages, not search snippets,

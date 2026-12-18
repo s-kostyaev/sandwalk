@@ -140,11 +140,13 @@ module Plan_step = struct
     type t =
       | Empty_title
       | Title_too_long
+      | Invalid_min_sources
     [@@deriving sexp_of]
 
     let message = function
       | Empty_title -> "Plan step title must not be empty."
       | Title_too_long -> "Plan step title must contain at most 200 bytes."
+      | Invalid_min_sources -> "Plan step minimum sources must be at least 1."
     ;;
   end
 
@@ -152,20 +154,24 @@ module Plan_step = struct
     { key : Key.t
     ; title : string
     ; required : bool
+    ; min_sources : int
     }
 
-  let create ~key ~title ~required =
+  let create ~min_sources ~key ~title ~required =
     let title = String.strip title in
     if String.is_empty title
     then Error Error.Empty_title
     else if String.length title > 200
     then Error Error.Title_too_long
-    else Ok { key; title; required }
+    else if min_sources < 1
+    then Error Error.Invalid_min_sources
+    else Ok { key; title; required; min_sources }
   ;;
 
   let key t = t.key
   let title t = t.title
   let required t = t.required
+  let min_sources t = t.min_sources
 end
 
 module Planning = struct
@@ -249,10 +255,27 @@ module Plan_projection = struct
     (revision * 3) + if sealed then 2 else if validated then 1 else 0
   ;;
 
+  let quote_utf8 text =
+    let buf = Buffer.create (String.length text + 2) in
+    Buffer.add_char buf '"';
+    String.iter text ~f:(function
+      | '"' -> Buffer.add_string buf "\\\""
+      | '\\' -> Buffer.add_string buf "\\\\"
+      | '\n' -> Buffer.add_string buf "\\n"
+      | '\r' -> Buffer.add_string buf "\\r"
+      | '\t' -> Buffer.add_string buf "\\t"
+      | ch when Char.to_int ch < 0x20 ->
+        Buffer.add_string buf (sprintf "\\x%02x" (Char.to_int ch))
+      | ch -> Buffer.add_char buf ch);
+    Buffer.add_char buf '"';
+    Buffer.contents buf
+  ;;
+
   let render
         ?objective
         ?(dependencies = [])
         ?(extensions = [])
+        ?(step_min_sources = [])
         ~phase
         ~revision
         ~validated
@@ -260,17 +283,29 @@ module Plan_projection = struct
         ~steps
         ()
     =
+    let min_sources_map =
+      Map.of_alist_reduce
+        (module String)
+        step_min_sources
+        ~f:(fun _ right -> right)
+    in
     let step_lines =
       match steps with
       | [] -> [ "No steps." ]
       | steps ->
         List.concat_map steps ~f:(fun (key, title, required, position) ->
-          [ sprintf
-              "%d. `%s` (%s)"
-              position
-              (Plan_step.Key.to_string key)
-              (if required then "required" else "optional")
-          ; sprintf "   Title: %S" title
+          let key_str = Plan_step.Key.to_string key in
+          let min_sources =
+            Map.find min_sources_map key_str |> Option.value ~default:1
+          in
+          let requirement =
+            let base = if required then "required" else "optional" in
+            if min_sources > 1
+            then sprintf "%s, min %d sources" base min_sources
+            else base
+          in
+          [ sprintf "%d. `%s` (%s)" position key_str requirement
+          ; sprintf "   Title: %s" (quote_utf8 title)
           ])
     in
     let objective_lines =
@@ -296,7 +331,7 @@ module Plan_projection = struct
               "- Revision %d added `%s`"
               revision
               (Plan_step.Key.to_string key)
-          ; sprintf "  Reason: %S" (String.strip reason)
+          ; sprintf "  Reason: %s" (quote_utf8 (String.strip reason))
           ])
         @ [ "" ]
     in
@@ -758,6 +793,20 @@ module Writer_pack = struct
 end
 
 module Report = struct
+  module Block_kind = struct
+    type t =
+      | Heading
+      | Factual
+      | Synthesis
+    [@@deriving equal, sexp_of]
+
+    let to_string = function
+      | Heading -> "heading"
+      | Factual -> "factual"
+      | Synthesis -> "synthesis"
+    ;;
+  end
+
   type citation =
     { step : string
     ; finding : string
@@ -765,6 +814,7 @@ module Report = struct
 
   type block =
     { text : string
+    ; kind : Block_kind.t
     ; citations : citation list
     }
 
@@ -780,6 +830,7 @@ module Report = struct
     | Block_too_large of int
     | No_citations
     | Missing_citation of int * string
+    | Empty_synthesis of int
     | Invalid_citation of string
   [@@deriving sexp_of]
 
@@ -789,9 +840,60 @@ module Report = struct
   let markdown t = t.markdown
   let blocks t = t.blocks
   let block_text t = t.text
+  let block_kind t = t.kind
   let block_citations t = t.citations
   let citation_step t = t.step
   let citation_finding t = t.finding
+
+  let parse_synthesis_line line =
+    let len = String.length line in
+    let rec skip_ws idx =
+      if idx < len && (Char.equal line.[idx] ' ' || Char.equal line.[idx] '\t')
+      then skip_ws (idx + 1)
+      else idx
+    in
+    let ws1 = skip_ws 0 in
+    let after_quote =
+      if ws1 < len && Char.equal line.[ws1] '>'
+      then skip_ws (ws1 + 1)
+      else ws1
+    in
+    let prefix = String.sub line ~pos:0 ~len:after_quote in
+    let rest = String.drop_prefix line after_quote in
+    let marker = "[synthesis]" in
+    let marker_len = String.length marker in
+    if String.is_prefix rest ~prefix:marker
+    then (
+      let after_marker = String.drop_prefix rest marker_len in
+      if
+        String.is_empty after_marker
+        || Char.equal after_marker.[0] ' '
+        || Char.equal after_marker.[0] '\t'
+        || Char.equal after_marker.[0] '\r'
+      then Some (prefix, String.lstrip after_marker)
+      else None)
+    else None
+  ;;
+
+  let synthesis_body text =
+    match String.split_lines text with
+    | [] -> None
+    | first_line :: rest_lines ->
+      Option.map (parse_synthesis_line first_line) ~f:(fun (_prefix, remainder) ->
+        let rest_nonempty =
+          List.exists rest_lines ~f:(fun line ->
+            not (String.is_empty (String.strip line)))
+        in
+        not (String.is_empty (String.strip remainder)) || rest_nonempty)
+  ;;
+
+  let block_kind_of_text text =
+    if String.is_prefix (String.strip text) ~prefix:"#"
+    then Block_kind.Heading
+    else if Option.is_some (synthesis_body text)
+    then Block_kind.Synthesis
+    else Block_kind.Factual
+  ;;
 
   let citation reference =
     match String.lsplit2 reference ~on:'/' with
@@ -862,16 +964,24 @@ module Report = struct
         else
           let open Result.Let_syntax in
           let%bind citations = citations text in
-          if
-            List.is_empty citations
-            && not (String.is_prefix (String.strip text) ~prefix:"#")
-          then Error (Missing_citation (index + 1, text))
-          else Ok { text; citations })
+          let kind = block_kind_of_text text in
+          match kind with
+          | Block_kind.Heading -> Ok { text; kind; citations }
+          | Block_kind.Synthesis ->
+            (match synthesis_body text with
+             | Some true -> Ok { text; kind; citations }
+             | _ -> Error (Empty_synthesis (index + 1)))
+          | Block_kind.Factual ->
+            if List.is_empty citations
+            then Error (Missing_citation (index + 1, text))
+            else Ok { text; kind; citations })
         |> Result.all
         |> Result.bind ~f:(fun blocks ->
           if
-            List.for_all blocks ~f:(fun block ->
-              List.is_empty block.citations)
+            not
+              (List.exists blocks ~f:(fun block ->
+                 Block_kind.equal block.kind Block_kind.Factual
+                 && not (List.is_empty block.citations)))
           then Error No_citations
           else Ok { markdown; blocks }))
   ;;
@@ -890,7 +1000,30 @@ module Final_report = struct
   let sources t = t.sources
   let source_count t = t.source_count
 
+  let render_synthesis_markers markdown =
+    let at_block_start = ref true in
+    markdown
+    |> String.split ~on:'\n'
+    |> List.map ~f:(fun line ->
+      if String.is_empty (String.strip line)
+      then (
+        at_block_start := true;
+        line)
+      else if !at_block_start
+      then (
+        at_block_start := false;
+        match Report.parse_synthesis_line line with
+        | Some (prefix, remainder) ->
+          if String.is_empty remainder
+          then prefix ^ "**Synthesis:**"
+          else prefix ^ "**Synthesis:** " ^ remainder
+        | None -> line)
+      else line)
+    |> String.concat ~sep:"\n"
+  ;;
+
   let render ~markdown ~sources_by_finding =
+    let markdown = render_synthesis_markers markdown in
     let mapping =
       Map.of_alist_reduce
         (module String)
@@ -1695,4 +1828,54 @@ let%test_unit "final citation numbering is stable and deduplicates sources" =
       (Final_report.sources second);
     [%test_eq: int] 2 (Final_report.source_count first)
   | _ -> failwith "expected stable final citation rendering"
+;;
+
+let%test_unit "synthesis blocks separate author synthesis from cited facts" =
+  let markdown =
+    "# Heading\n\nFact from source [cite:step-one/finding-one].\n\n[synthesis] Applying this to our system.\n\n> [synthesis] Quoted implication from [cite:step-one/finding-one].\n"
+  in
+  (match Report.create markdown with
+   | Error _ -> failwith "expected synthesis blocks alongside factual blocks to succeed"
+   | Ok report ->
+     let kinds =
+       Report.blocks report
+       |> List.map ~f:(fun block ->
+         Report.Block_kind.to_string (Report.block_kind block))
+     in
+     [%test_eq: string list] [ "heading"; "factual"; "synthesis"; "synthesis" ] kinds);
+  (match Report.create "# Heading\n\n[synthesis] Only synthesis without factual blocks.\n" with
+   | Error Report.No_citations -> ()
+   | _ -> failwith "expected all-synthesis report rejection");
+  (match Report.create "# Heading\n\nFact [cite:step-one/finding-one].\n\n[synthesis]\n" with
+   | Error (Report.Empty_synthesis 3) -> ()
+   | _ -> failwith "expected empty synthesis rejection");
+  match
+    Final_report.render
+      ~markdown
+      ~sources_by_finding:[ "step-one/finding-one", [ "https://a.test" ] ]
+  with
+  | Ok rendered ->
+    [%test_eq: string]
+      "# Heading\n\nFact from source [1].\n\n**Synthesis:** Applying this to our system.\n\n> **Synthesis:** Quoted implication from [1].\n"
+      (Final_report.report rendered)
+  | Error _ -> failwith "expected rendered synthesis markers"
+;;
+
+let%test_unit "plan projection preserves UTF-8 Cyrillic step titles" =
+  let key =
+    match Plan_step.Key.of_string "landscape" with
+    | Ok key -> key
+    | Error _ -> failwith "expected valid step key"
+  in
+  let rendered =
+    Plan_projection.render
+      ~phase:Phase.Planning
+      ~revision:1
+      ~validated:false
+      ~sealed:false
+      ~steps:[ key, "Обзор ландшафта: память агентов", true, 1 ]
+      ()
+  in
+  assert (String.is_substring rendered ~substring:"Title: \"Обзор ландшафта: память агентов\"");
+  assert (not (String.is_substring rendered ~substring:"\\208"))
 ;;

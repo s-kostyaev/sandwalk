@@ -24,7 +24,7 @@
   {"ok":true,"result":{"code":"INVALID_WORK_PACKET","explanation":"The current work packet is malformed, unsupported, applied from the wrong path, or has modified fixed context.","repair":"Run `sandwalk continue --slug <slug>` once, edit only `editable`, leave `integrity_md5` unchanged, and run the exact returned `apply` command."}}
 
   $ sandwalk explain REPORT_BLOCK_UNCITED
-  {"ok":true,"result":{"code":"REPORT_BLOCK_UNCITED","explanation":"A non-heading report block contains no current typed citation token.","repair":"Use the block preview from the failing command. Blank lines delimit blocks; add `[cite:step-key/finding-key]` to that exact prose block."}}
+  {"ok":true,"result":{"code":"REPORT_BLOCK_UNCITED","explanation":"A factual non-heading report block contains no current typed citation token.","repair":"Use the block preview from the failing command. Blank lines delimit blocks; add `[cite:step-key/finding-key]` for source-backed claims, or start the block with `[synthesis]` only for clearly labeled author synthesis grounded in the report's cited findings (never attach unrelated citations to ungrounded claims)."}}
 
   $ sandwalk explain EXPORT_ADAPTER_FAILED
   {"ok":true,"result":{"code":"EXPORT_ADAPTER_FAILED","explanation":"The selected export adapter exited unsuccessfully, timed out, or returned invalid JSON.","repair":"Verify the adapter, Pandoc, and a supported Pandoc PDF engine are on PATH, then retry the export."}}
@@ -33,7 +33,7 @@
   {"ok":true,"result":{"code":"EXPORT_INPUT_STALE","explanation":"The final Markdown report or bibliography no longer matches the hashes recorded at finalization.","repair":"Do not edit finalized projections. Restore the exact finalized `report.md` and `sources.md` before exporting."}}
 
   $ sandwalk init --slug guidance-test --directory-prefix workspaces
-  {"ok":true,"result":{"slug":"guidance-test","phase":"initialized","schema_version":26}}
+  {"ok":true,"result":{"slug":"guidance-test","phase":"initialized","schema_version":27}}
 
   $ sandwalk next --slug guidance-test --directory-prefix "work spaces"
   {"ok":false,"error":{"code":"WORKSPACE_NOT_FOUND","message":"Workspace does not exist."}}
