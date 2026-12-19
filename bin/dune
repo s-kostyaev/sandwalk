@@ -1,6 +1,7 @@
 (executable
  (name main)
  (public_name sandwalk)
+ (modules main)
  (libraries
   core
   core_unix
@@ -10,5 +11,21 @@
   sandwalk_protocol
   sandwalk_runtime
   sandwalk_store)
+ (preprocess
+  (pps ppx_jane)))
+
+(executable
+ (name swq)
+ (public_name swq)
+ (modules swq)
+ (libraries
+  core
+  core_unix
+  async
+  async_unix
+  yojson
+  sandwalk_core
+  sandwalk_protocol
+  sandwalk_runtime)
  (preprocess
   (pps ppx_jane)))

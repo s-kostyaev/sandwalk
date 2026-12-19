@@ -1,7 +1,7 @@
 open! Core
 open! Async
 
-let version = "0.7.0"
+let version = "0.8.0"
 
 let about_command =
   Async.Command.async
@@ -5099,20 +5099,6 @@ let excerpt_selection_error = function
         Sandwalk_core.Excerpt.maximum_bytes )
 ;;
 
-let is_youtube_url url =
-  List.exists
-    [ "https://www.youtube.com/"
-    ; "http://www.youtube.com/"
-    ; "https://youtube.com/"
-    ; "http://youtube.com/"
-    ; "https://m.youtube.com/"
-    ; "http://m.youtube.com/"
-    ; "https://youtu.be/"
-    ; "http://youtu.be/"
-    ]
-    ~f:(fun prefix -> String.is_prefix url ~prefix)
-;;
-
 let fetch_command =
   Async.Command.async
     ~summary:"Fetch one owned search hit into an immutable snapshot."
@@ -5192,16 +5178,7 @@ let fetch_command =
                 let adapter =
                   Option.value
                     adapter
-                    ~default:
-                      (if String.is_prefix url ~prefix:"info://texiq/"
-                       then "sandwalk-fetch-texiq"
-                       else if String.is_prefix url ~prefix:"qmd://"
-                       then "sandwalk-fetch-qmd"
-                       else if String.is_prefix url ~prefix:"file://"
-                       then "sandwalk-fetch-file"
-                       else if is_youtube_url url
-                       then "sandwalk-fetch-youtube"
-                       else "sandwalk-fetch-web")
+                    ~default:(Sandwalk_runtime.Dispatch.default_fetch_adapter url)
                 in
                 let%bind status =
                   In_thread.run (fun () ->
@@ -5339,21 +5316,9 @@ let fetch_command =
                           ~executable:adapter
                           ~request
                           ~timeout:
-                            (Time_float.Span.of_sec
-                               (if String.is_prefix url ~prefix:"file://"
-                                   || is_youtube_url url
-                                   || List.mem
-                                        [ "sandwalk-fetch-web"
-                                        ; "web-fetch"
-                                        ; "sandwalk-fetch-playwright"
-                                        ; "playwright-fetch"
-                                        ; "sandwalk-fetch-curl-pandoc"
-                                        ; "curl-pandoc-fetch"
-                                        ]
-                                        (Filename.basename adapter)
-                                        ~equal:String.equal
-                                then 900.
-                                else 120.))
+                            (Sandwalk_runtime.Dispatch.fetch_timeout
+                               ~url
+                               ~adapter)
                           ~maximum_output_bytes:65_536
                           ()
                       in
@@ -7210,13 +7175,6 @@ let index_command =
     [ "build", index_build_command ]
 ;;
 
-let is_managed_searxng_adapter adapter =
-  List.mem
-    [ "sandwalk-search-searxng"; "searxng-search" ]
-    (Filename.basename adapter)
-    ~equal:String.equal
-;;
-
 let compact_error_detail error =
   Error.to_string_hum error
   |> String.split_lines
@@ -7226,79 +7184,7 @@ let compact_error_detail error =
   |> Sandwalk_core.Utf8.truncate_bytes ~max_bytes:600
 ;;
 
-let run_search_adapter ~adapter ~request ~timeout =
-  if not (is_managed_searxng_adapter adapter)
-  then
-    Sandwalk_runtime.Adapter.run_json
-      ~executable:adapter
-      ~request
-      ~timeout
-      ~maximum_output_bytes:262_144
-      ()
-    >>| Result.map_error ~f:(fun failure -> `Adapter failure)
-  else (
-    let%bind acquired = Sandwalk_runtime.Searxng.acquire_search_guard () in
-    match acquired with
-    | Error error ->
-      Deferred.return (Error (`Service (compact_error_detail error)))
-    | Ok guard ->
-      let release () =
-        Sandwalk_runtime.Searxng.release_search_guard guard
-        >>| Fn.const ()
-      in
-      let%bind prepared =
-        Sandwalk_runtime.Searxng.prepare ~search_guard:guard
-      in
-      (match prepared with
-       | Error error ->
-         let%map () = release () in
-         Error (`Service (compact_error_detail error))
-       | Ok connection ->
-         let%bind lifecycle_released =
-           Sandwalk_runtime.Searxng.release_lifecycle guard
-         in
-         (match lifecycle_released with
-          | Error error ->
-            let%map () = release () in
-            Error (`Service (compact_error_detail error))
-          | Ok () ->
-            let env =
-              [ "SANDWALK_SEARXNG_ENDPOINT", Sandwalk_runtime.Searxng.endpoint connection
-              ; "SANDWALK_SEARXNG_MODE", Sandwalk_runtime.Searxng.mode connection
-              ; ( "SANDWALK_SEARXNG_IMAGE_DIGEST"
-                , Sandwalk_runtime.Searxng.image_digest connection )
-              ; "SANDWALK_SEARXNG_PROFILE", Sandwalk_runtime.Searxng.profile connection
-              ; ( "SANDWALK_SEARXNG_CONFIG_SHA256"
-                , Sandwalk_runtime.Searxng.config_sha256 connection )
-              ; "SANDWALK_SEARXNG_LANGUAGE", Sandwalk_runtime.Searxng.language connection
-              ; ( "SANDWALK_SEARXNG_SAFE_SEARCH"
-                , Int.to_string (Sandwalk_runtime.Searxng.safe_search connection) )
-              ]
-            in
-            let%bind output =
-              Sandwalk_runtime.Adapter.run_json
-                ~executable:adapter
-                ~env
-                ~request
-                ~timeout
-                ~maximum_output_bytes:262_144
-                ()
-            in
-            (match output with
-             | Error failure ->
-               let%map () = release () in
-               Error (`Adapter failure)
-             | Ok output ->
-               let%bind touched =
-                 Sandwalk_runtime.Searxng.touch ~search_guard:guard
-               in
-               let%bind () = release () in
-               (match touched with
-                | Error error ->
-                  Deferred.return
-                    (Error (`Service (compact_error_detail error)))
-                | Ok () -> Deferred.return (Ok output))))))
-;;
+let run_search_adapter = Sandwalk_runtime.Dispatch.run_search
 
 let run_searxng_service ~action ~arguments =
   let%bind result =
@@ -7534,15 +7420,10 @@ let search_command =
              Option.value
                adapter
                ~default:
-                 (if semantic_index
-                  then "sandwalk-search-qmd"
-                  else if Option.is_some source_root
-                  then "sandwalk-search-ugrep"
-                  else (
-                    match Sys.getenv "SANDWALK_SEARCH_ADAPTER" with
-                    | Some value when not (String.is_empty (String.strip value))
-                      -> String.strip value
-                    | _ -> "sandwalk-search-searxng"))
+                 (Sandwalk_runtime.Dispatch.default_search_adapter
+                    ?source_root
+                    ~semantic_index
+                    ())
            in
            let claim_id =
              match claim_text with
@@ -7705,17 +7586,7 @@ let search_command =
                         ~adapter
                         ~request
                         ~timeout:
-                          (Time_float.Span.of_sec
-                             (if List.mem
-                                   [ "sandwalk-search-texiq"
-                                   ; "texiq-search"
-                                   ; "sandwalk-search-qmd"
-                                   ; "qmd-search"
-                                   ]
-                                   (Filename.basename adapter)
-                                   ~equal:String.equal
-                              then 900.
-                              else 30.))
+                          (Sandwalk_runtime.Dispatch.search_timeout ~adapter)
                     in
                     (match adapter_output with
                      | Error (`Service detail) ->

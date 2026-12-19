@@ -780,6 +780,161 @@ module Searxng = struct
   let safe_search t = t.safe_search
 end
 
+module Dispatch = struct
+  let compact_error_detail error =
+    Error.to_string_hum error
+    |> String.split_lines
+    |> List.concat_map ~f:(String.split ~on:' ')
+    |> List.filter ~f:(fun part -> not (String.is_empty part))
+    |> String.concat ~sep:" "
+    |> Sandwalk_core.Utf8.truncate_bytes ~max_bytes:600
+  ;;
+
+  let is_youtube_url url =
+    List.exists
+      [ "https://www.youtube.com/"
+      ; "http://www.youtube.com/"
+      ; "https://youtube.com/"
+      ; "http://youtube.com/"
+      ; "https://m.youtube.com/"
+      ; "http://m.youtube.com/"
+      ; "https://youtu.be/"
+      ; "http://youtu.be/"
+      ]
+      ~f:(fun prefix -> String.is_prefix url ~prefix)
+  ;;
+
+  let is_managed_searxng_adapter adapter =
+    List.mem
+      [ "sandwalk-search-searxng"; "searxng-search" ]
+      (Filename.basename adapter)
+      ~equal:String.equal
+  ;;
+
+  let default_search_adapter ?source_root ?(semantic_index = false) () =
+    if semantic_index
+    then "sandwalk-search-qmd"
+    else if Option.is_some source_root
+    then "sandwalk-search-ugrep"
+    else (
+      match Sys.getenv "SANDWALK_SEARCH_ADAPTER" with
+      | Some value when not (String.is_empty (String.strip value)) ->
+        String.strip value
+      | _ -> "sandwalk-search-searxng")
+  ;;
+
+  let default_fetch_adapter url =
+    if String.is_prefix url ~prefix:"info://texiq/"
+    then "sandwalk-fetch-texiq"
+    else if String.is_prefix url ~prefix:"qmd://"
+    then "sandwalk-fetch-qmd"
+    else if String.is_prefix url ~prefix:"file://"
+    then "sandwalk-fetch-file"
+    else if is_youtube_url url
+    then "sandwalk-fetch-youtube"
+    else "sandwalk-fetch-web"
+  ;;
+
+  let search_timeout ~adapter =
+    Time_float.Span.of_sec
+      (if List.mem
+            [ "sandwalk-search-texiq"
+            ; "texiq-search"
+            ; "sandwalk-search-qmd"
+            ; "qmd-search"
+            ]
+            (Filename.basename adapter)
+            ~equal:String.equal
+       then 900.
+       else 30.)
+  ;;
+
+  let fetch_timeout ~url ~adapter =
+    Time_float.Span.of_sec
+      (if String.is_prefix url ~prefix:"file://"
+          || is_youtube_url url
+          || List.mem
+               [ "sandwalk-fetch-web"
+               ; "web-fetch"
+               ; "sandwalk-fetch-playwright"
+               ; "playwright-fetch"
+               ; "sandwalk-fetch-curl-pandoc"
+               ; "curl-pandoc-fetch"
+               ]
+               (Filename.basename adapter)
+               ~equal:String.equal
+       then 900.
+       else 120.)
+  ;;
+
+  let run_search ~adapter ~request ~timeout =
+    if not (is_managed_searxng_adapter adapter)
+    then
+      Adapter.run_json
+        ~executable:adapter
+        ~request
+        ~timeout
+        ~maximum_output_bytes:262_144
+        ()
+      >>| Result.map_error ~f:(fun failure -> `Adapter failure)
+    else (
+      let%bind acquired = Searxng.acquire_search_guard () in
+      match acquired with
+      | Error error ->
+        Deferred.return (Error (`Service (compact_error_detail error)))
+      | Ok guard ->
+        let release () =
+          Searxng.release_search_guard guard >>| Fn.const ()
+        in
+        let%bind prepared = Searxng.prepare ~search_guard:guard in
+        (match prepared with
+         | Error error ->
+           let%map () = release () in
+           Error (`Service (compact_error_detail error))
+         | Ok connection ->
+           let%bind lifecycle_released = Searxng.release_lifecycle guard in
+           (match lifecycle_released with
+            | Error error ->
+              let%map () = release () in
+              Error (`Service (compact_error_detail error))
+            | Ok () ->
+              let env =
+                [ "SANDWALK_SEARXNG_ENDPOINT", Searxng.endpoint connection
+                ; "SANDWALK_SEARXNG_MODE", Searxng.mode connection
+                ; ( "SANDWALK_SEARXNG_IMAGE_DIGEST"
+                  , Searxng.image_digest connection )
+                ; "SANDWALK_SEARXNG_PROFILE", Searxng.profile connection
+                ; ( "SANDWALK_SEARXNG_CONFIG_SHA256"
+                  , Searxng.config_sha256 connection )
+                ; "SANDWALK_SEARXNG_LANGUAGE", Searxng.language connection
+                ; ( "SANDWALK_SEARXNG_SAFE_SEARCH"
+                  , Int.to_string (Searxng.safe_search connection) )
+                ]
+              in
+              let%bind output =
+                Adapter.run_json
+                  ~executable:adapter
+                  ~env
+                  ~request
+                  ~timeout
+                  ~maximum_output_bytes:262_144
+                  ()
+              in
+              (match output with
+               | Error failure ->
+                 let%map () = release () in
+                 Error (`Adapter failure)
+               | Ok output ->
+                 let%bind touched = Searxng.touch ~search_guard:guard in
+                 let%bind () = release () in
+                 (match touched with
+                  | Error error ->
+                    Deferred.return
+                      (Error (`Service (compact_error_detail error)))
+                  | Ok () -> Deferred.return (Ok output))))))
+  ;;
+end
+
 let default_directory_prefix () =
   match Sys.getenv "XDG_DATA_HOME" with
   | Some directory -> Filename.concat directory "sandwalk"
@@ -788,6 +943,21 @@ let default_directory_prefix () =
     if String.equal (Core_unix.uname () |> Core_unix.Utsname.sysname) "Darwin"
     then Filename.concat home "Library/Application Support/sandwalk"
     else Filename.concat home ".local/share/sandwalk"
+;;
+
+let default_swq_cache_directory () =
+  match Sys.getenv "SWQ_CACHE_DIR" with
+  | Some value when not (String.is_empty (String.strip value)) ->
+    String.strip value
+  | _ ->
+    (match Sys.getenv "XDG_CACHE_HOME" with
+     | Some directory when not (String.is_empty (String.strip directory)) ->
+       Filename.concat (String.strip directory) "swq"
+     | _ ->
+       let home = Sys.getenv "HOME" |> Option.value ~default:"." in
+       if String.equal (Core_unix.uname () |> Core_unix.Utsname.sysname) "Darwin"
+       then Filename.concat home "Library/Caches/swq"
+       else Filename.concat home ".cache/swq")
 ;;
 
 let resolve_directory_prefix ~command_line =

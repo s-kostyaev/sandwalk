@@ -393,6 +393,34 @@ callers must select it with `--adapter sandwalk-search-ddgr` (or the
 corresponding configuration). A SearXNG failure is an explicit search error;
 Sandwalk never silently falls back to ddgr or another web adapter.
 
+### Stateless search and fetch CLI (`swq`)
+
+For ad-hoc lookup and single-page fetching outside a research workspace,
+Sandwalk ships the companion `swq` executable (`swq search` and `swq fetch`)
+and matching skill under `share/sandwalk/skills/swq`.
+
+`swq` links only `sandwalk.core`, `sandwalk.protocol`, and `sandwalk.runtime`
+(no SQLite store) and shares `Sandwalk_runtime.Dispatch` with `sandwalk` for
+adapter resolution, timeouts, URL-scheme routing, and managed SearXNG lifecycle
+guards:
+
+- `swq search` accepts a query (1–2048 bytes), `--limit` (1–25, default 10),
+  optional `--source-root` or `--source-index`, and optional `--adapter`. The
+  default web adapter matches `sandwalk`: `SANDWALK_SEARCH_ADAPTER` if
+  non-empty, otherwise `sandwalk-search-searxng`. It returns a bounded
+  `ok`/`result` envelope with adapter metadata and ranked hits.
+- `swq fetch` accepts a URL or supported locator (`http://`, `https://`,
+  `file://`, `info://texiq/`, `qmd://`), optional `--out-dir` (must be empty or
+  not yet exist), optional `--source-root`, and optional `--adapter`. When
+  `--out-dir` is omitted, it creates a fresh directory under `SWQ_CACHE_DIR`,
+  `XDG_CACHE_HOME/swq`, or the platform cache directory, and removes that owned
+  directory on failure. It verifies the manifest and primary document SHA-256
+  and returns artifact paths and media type rather than printing the document
+  body.
+
+`swq` is distinct from the internal `sandwalk-search-*` and `sandwalk-fetch-*`
+adapter executables and is not used while the `deep-research` skill is active.
+
 Both connectors accept:
 
 ```json

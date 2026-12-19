@@ -146,7 +146,30 @@ module Searxng : sig
   val safe_search : connection -> int
 end
 
+module Dispatch : sig
+  val is_youtube_url : string -> bool
+  val is_managed_searxng_adapter : string -> bool
+
+  val default_search_adapter
+    :  ?source_root:string
+    -> ?semantic_index:bool
+    -> unit
+    -> string
+
+  val default_fetch_adapter : string -> string
+  val search_timeout : adapter:string -> Time_float.Span.t
+  val fetch_timeout : url:string -> adapter:string -> Time_float.Span.t
+
+  val run_search
+    :  adapter:string
+    -> request:Yojson.Safe.t
+    -> timeout:Time_float.Span.t
+    -> (Yojson.Safe.t, [ `Service of string | `Adapter of Adapter.Failure.t ])
+       Deferred.Result.t
+end
+
 val default_directory_prefix : unit -> string
+val default_swq_cache_directory : unit -> string
 val resolve_directory_prefix : command_line:string option -> string
 val timestamp_utc : Time_float.t -> string
 val invocation_id : now:Time_float.t -> string

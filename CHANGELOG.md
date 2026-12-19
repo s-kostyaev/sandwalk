@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-19
+
+### Stateless search and fetch CLI (`swq`)
+
+- Add companion `swq` executable (`swq search` and `swq fetch`) for stateless
+  search and single-page fetching outside a Sandwalk research workspace,
+  linking only `sandwalk.core`, `sandwalk.protocol`, and `sandwalk.runtime`
+  (without SQLite/`sandwalk.store`).
+- Extract shared adapter dispatch helpers (`Sandwalk_runtime.Dispatch`) so
+  `sandwalk` and `swq` share default adapter resolution
+  (`SANDWALK_SEARCH_ADAPTER` or `sandwalk-search-searxng`), URL-scheme fetch
+  routing, timeouts, and managed SearXNG lifecycle guards.
+- Verify fetched manifests and primary document SHA-256 digests in `swq fetch`,
+  returning bounded artifact pointers (`document_path`, `document_media_type`,
+  `document_bytes`, `document_sha256`, `manifest_path`) instead of printing
+  document bodies to stdout, rejecting non-empty `--out-dir` paths, and
+  cleaning up owned cache directories (`SWQ_CACHE_DIR` / platform cache) on
+  failure.
+- Bundle the portable `swq` agent skill (`share/sandwalk/skills/swq`), update
+  `DESIGN.md` and `README.md`, and add end-to-end cram coverage in
+  `test/swq.t`.
+
 ## 0.7.0 — 2026-12-18
 
 ### Failure diagnostics and finding revisions

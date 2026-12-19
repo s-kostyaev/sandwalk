@@ -5,6 +5,7 @@
 (cram
  (deps
   %{bin:sandwalk}
+  %{bin:swq}
   %{bin:sandwalk-searxng-service}
   inspect_workspace.exe
   check_searxng_service.py
