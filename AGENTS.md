@@ -9,6 +9,9 @@
   [skills/deep-research/references/commands.md](skills/deep-research/references/commands.md))
   when changing CLI commands, work-packet fields, review gates, adapter
   defaults, or agent research workflows so the bundled skill stays synchronized.
+- Read [skills/swq/SKILL.md](skills/swq/SKILL.md) when changing the stateless
+  `swq` CLI, its flags, adapter routing, or JSON output envelope so the bundled
+  `swq` skill stays synchronized.
 
 ## Build and test
 
@@ -36,6 +39,7 @@ completed stage as uncommitted changes.
 - `bin/`: public CLI, work-packet synthesis/apply, and error explanations.
 - `adapters/`: external search, fetch, normalizer, index, visual, and PDF export adapters.
 - `skills/deep-research/`: bundled agent research skill and command reference.
+- `skills/swq/`: bundled stateless `swq` discovery and fetch skill.
 - `test/`: Cram end-to-end tests (`test/*.t`), fake adapters (`test/fakes/`), and fixture builder (`test/inspect_workspace.ml`).
 
 ## Engineering constraints
