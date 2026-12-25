@@ -55,7 +55,11 @@ PREPARE_DOM_JS = """(() => {
   const keep = new Set([
     "html", "head", "body", "title", "meta", "base", "link", "style"
   ]);
-  if (typeof getComputedStyle === "function") {
+  const useScrim = typeof __scrim === "object" && __scrim &&
+    typeof __scrim.styleTree === "function" &&
+    typeof __scrim.computed === "function";
+  if (useScrim || typeof getComputedStyle === "function") {
+    if (useScrim) __scrim.styleTree();
     const all = Array.from(document.querySelectorAll("*"));
     const displayHidden = [];
     const visHidden = [];
@@ -65,7 +69,8 @@ PREPARE_DOM_JS = """(() => {
       const tag = el.tagName ? el.tagName.toLowerCase() : "";
       if (keep.has(tag)) continue;
       let st;
-      try { st = getComputedStyle(el); } catch (_) { continue; }
+      try { st = useScrim ? __scrim.computed(el) : getComputedStyle(el); }
+      catch (_) { continue; }
       if (!st) continue;
       if (st.display === "none" || st.contentVisibility === "hidden") {
         displayHidden.push(el);
@@ -93,11 +98,14 @@ PREPARE_DOM_JS = """(() => {
   for (const el of Array.from(document.querySelectorAll("script, noscript, style, template"))) {
     if (el.isConnected) el.remove();
   }
+  const base = document.baseURI;
   for (const attribute of ["href", "src", "action"]) {
     for (const el of Array.from(document.querySelectorAll("[" + attribute + "]"))) {
+      const tag = el.tagName ? el.tagName.toLowerCase() : "";
+      if (tag === "link" || tag === "script" || tag === "iframe") continue;
       const value = el.getAttribute(attribute);
-      if (!value || value.startsWith("#")) continue;
-      try { el.setAttribute(attribute, new URL(value, document.baseURI).href); }
+      if (!value || value.startsWith("#") || /^https?:\\/\\//i.test(value)) continue;
+      try { el.setAttribute(attribute, new URL(value, base).href); }
       catch (_) { /* Preserve malformed source values verbatim. */ }
     }
   }
