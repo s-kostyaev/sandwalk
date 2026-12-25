@@ -583,12 +583,44 @@ The default `sandwalk-fetch-web` connector is a bounded dispatcher. It first
 runs the curl connector because server-provided Markdown, static HTML, and PDFs
 are cheaper and preserve a response closer to the publisher's transport. It
 publishes that result directly when the normalized document contains semantic
-content. For a non-PDF transport failure, an HTML application shell, or a
-recognized bot-challenge document, it makes exactly one fallback attempt with
-`sandwalk-fetch-playwright`. PDF and other binary normalization failures never
-fall back to a browser. The selected manifest records whether fallback occurred
-and its bounded reason. A failed fallback does not publish the curl attempt's
-challenge or application shell as a snapshot.
+content. For a non-PDF transport failure, an HTML application shell, a
+JavaScript-required notice, or a recognized bot-challenge document, it makes at
+most one lightweight fallback attempt with `sandwalk-fetch-scrim` and, only if
+`scrim` is unavailable or fails on a recoverable browser condition (for example
+a bot challenge, unhydrated shell, empty output, or render failure), escalates
+to at most one fallback attempt with `sandwalk-fetch-playwright`. PDF and other
+binary normalization failures, contract rejections (such as non-public URLs),
+and `scrim` `login-wall` or `paywall` classifications never escalate to
+Playwright. The selected manifest records whether fallback occurred, whether
+escalation went through `scrim`, and the bounded reason. A failed fallback does
+not publish the curl attempt's challenge or application shell as a snapshot
+(except when both `scrim` and Playwright are unavailable in the environment for
+a non-empty `html-application-shell` curl result).
+
+The `scrim` connector (`sandwalk-fetch-scrim` / `sandwalk-scrim-render`) drives
+a fresh ephemeral `scrim serve` JSONL session without cookies, credentials,
+user profile, layout, painting, stealth plugins, or CAPTCHA solvers, within a
+60-second process bound and a 20 MiB rendered-DOM bound. Before launching
+`scrim`, and again on the post-navigation `final_url`, it validates that the
+URL uses HTTP or HTTPS and resolves only to global IP addresses. Unlike
+Playwright's per-request route interceptor, `scrim` v0.1.1 does not expose a
+transport-level request filter or mandatory egress proxy, so intermediate HTTP
+redirects and page-initiated JavaScript subresource requests inside `scrim`
+cannot currently be intercepted for SSRF; callers that require strict
+subresource egress isolation must enforce it at the network/container boundary
+or select `sandwalk-fetch-playwright` explicitly. After navigation and bounded
+scroll, `sandwalk-scrim-render` extracts visible text for classification
+(`content`, `empty`, `javascript-required`, `bot-challenge`, `login-wall`,
+`paywall`, `http-error`, or `network-error`), removes hidden elements
+(`display: none`, `content-visibility: hidden`, and `visibility: hidden`
+subtrees with no visible descendants) plus `script`, `noscript`, `style`, and
+`template` nodes, absolutizes `href`/`src`/`action` attributes, and serializes
+`rendered-dom.html`. Only `content` can be published; Pandoc converts
+`rendered-dom.html` with raw HTML disabled and `mq` remains the final
+queryability gate. Because `scrim serve` does not expose pre-JS raw response
+bytes or response `Content-Type` headers, the snapshot retains
+`rendered-dom.html`, `scrim-metadata.json`, and `document.md` under the
+`scrim-rendered-dom-to-gfm-no-raw-html-v1` extraction profile.
 
 The Playwright connector executes JavaScript in a fresh, non-persistent Chromium
 context and serializes the rendered DOM after a bounded load-and-settle profile.

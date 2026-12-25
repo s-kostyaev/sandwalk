@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 
+if [ "${PLAYWRIGHT_FAKE_UNAVAILABLE:-0}" = 1 ]; then
+  printf '%s\n' 'Chromium is unavailable; run `uv run --with playwright==1.65.2 playwright install chromium`' >&2
+  exit 69
+fi
+
 if [ "${1:-}" = --version ]; then
   printf '%s\n' 'playwright 1.55.test'
   exit 0

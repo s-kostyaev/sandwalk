@@ -154,5 +154,15 @@ When --out-dir is omitted, swq uses SWQ_CACHE_DIR and removes owned dirs on erro
   $ printf '%s\n' "$out" | jq -c '{ok, code: .error.code}'
   {"ok":false,"code":"FETCH_ARTIFACT_ERROR"}
 
+Default web fetch in swq automatically routes through sandwalk-fetch-web and
+uses scrim as the first JS fallback:
+
+  $ out=$(CURL_FAKE_CHALLENGE=1 PATH="$PWD/fakes:$PATH" \
+  >   swq fetch "https://example.test/challenge" --out-dir "$PWD/fetch-scrim-out")
+  $ printf '%s\n' "$out" | jq -c '{ok, final_url: .result.final_url, media_type: .result.document_media_type}'
+  {"ok":true,"final_url":"https://example.test/scrim-rendered","media_type":"text/markdown"}
+  $ jq -r '[.adapter.name, .fallback.from, .fallback.to, .fallback.reason] | @tsv' "$PWD/fetch-scrim-out/manifest.json"
+  scrim	curl-pandoc	scrim	bot-challenge
+
   $ ls -A "$PWD/swq-cache-bad"
   $ kill "$SERVER_PID" 2>/dev/null || true

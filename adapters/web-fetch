@@ -17,19 +17,31 @@ printf '%s' "$url" | grep -Eq '^https?://' || {
 
 mkdir -p "$output_directory"
 curl_attempt="$output_directory/.curl-attempt"
+scrim_attempt="$output_directory/.scrim-attempt"
 browser_attempt="$output_directory/.browser-attempt"
 mkdir "$curl_attempt"
 curl_request=$(printf '%s' "$request" | jq --arg output "$curl_attempt" '.output_directory = $output')
 curl_error="$output_directory/.curl-error"
+scrim_error="$output_directory/.scrim-error"
 browser_error="$output_directory/.browser-error"
 fallback_reason=
 curl_succeeded=0
 
+compact_file() {
+  tr '\n' ' ' <"$1" | sed 's/[[:space:]]*$//'
+}
+
+cleanup_temp() {
+  rm -rf "$curl_attempt" "$scrim_attempt" "$browser_attempt"
+  rm -f "$curl_error" "$scrim_error" "$browser_error" \
+    "$output_directory/.curl-result" \
+    "$output_directory/.scrim-result" \
+    "$output_directory/.browser-result"
+}
+
 publish_curl_result() {
-  rm -f "$curl_error" "$browser_error" "$output_directory/.curl-result" "$output_directory/.browser-result"
-  rm -rf "$browser_attempt"
   for artifact in "$curl_attempt"/*; do mv "$artifact" "$output_directory/"; done
-  rmdir "$curl_attempt" 2>/dev/null || true
+  cleanup_temp
   jq -nc --arg protocol "sandwalk.fetch-result.v1" \
     --arg manifest "$output_directory/manifest.json" \
     '{protocol: $protocol, manifest: $manifest}'
@@ -75,49 +87,108 @@ else
   case "$curl_status" in
     64|66|69|78|126|127)
       [ -s "$curl_error" ] && cat "$curl_error" >&2
+      cleanup_temp
       exit "$curl_status"
       ;;
   esac
   content_type=$(sed -nE 's/^[Cc]ontent-[Tt]ype:[[:space:]]*([^[:space:];]+).*/\1/p' "$curl_attempt/headers.txt" 2>/dev/null | tail -n 1)
   case "$content_type" in
-    application/pdf) cat "$curl_error" >&2; exit 65 ;;
+    application/pdf) cat "$curl_error" >&2; cleanup_temp; exit 65 ;;
   esac
   case "$url" in
-    *.pdf|*.pdf\?*|*.pdf#*) cat "$curl_error" >&2; exit 65 ;;
+    *.pdf|*.pdf\?*|*.pdf#*) cat "$curl_error" >&2; cleanup_temp; exit 65 ;;
   esac
   fallback_reason=primary-adapter-failed
 fi
 
+mkdir "$scrim_attempt"
+scrim_request=$(printf '%s' "$request" | jq --arg output "$scrim_attempt" '.output_directory = $output')
+scrim_status=0
+if printf '%s' "$scrim_request" | sandwalk-fetch-scrim >"$output_directory/.scrim-result" 2>"$scrim_error"
+then
+  for artifact in "$scrim_attempt"/*; do mv "$artifact" "$output_directory/"; done
+  jq --arg reason "$fallback_reason" \
+    '.fallback = {from: "curl-pandoc", to: "scrim", reason: $reason, attempts: 2}' \
+    "$output_directory/manifest.json" >"$output_directory/manifest.json.tmp"
+  mv "$output_directory/manifest.json.tmp" "$output_directory/manifest.json"
+  cleanup_temp
+  jq -nc --arg protocol "sandwalk.fetch-result.v1" \
+    --arg manifest "$output_directory/manifest.json" \
+    '{protocol: $protocol, manifest: $manifest}'
+  exit 0
+else
+  scrim_status=$?
+fi
+
+scrim_unavailable=0
+case "$scrim_status" in
+  64)
+    if [ -s "$curl_error" ]; then
+      printf 'primary curl-pandoc: %s\n' "$(compact_file "$curl_error")" >&2
+    fi
+    if [ -s "$scrim_error" ]; then
+      printf 'fallback scrim: %s\n' "$(compact_file "$scrim_error")" >&2
+    fi
+    cleanup_temp
+    exit 64
+    ;;
+  69|126|127)
+    scrim_unavailable=1
+    ;;
+  65)
+    if grep -Eq 'scrim result classified as (login-wall|paywall)$' "$scrim_error" 2>/dev/null; then
+      if [ -s "$curl_error" ]; then
+        printf 'primary curl-pandoc: %s\n' "$(compact_file "$curl_error")" >&2
+      fi
+      printf 'fallback scrim: %s\n' "$(compact_file "$scrim_error")" >&2
+      cleanup_temp
+      exit 65
+    fi
+    ;;
+esac
+
 mkdir "$browser_attempt"
 browser_request=$(printf '%s' "$request" | jq --arg output "$browser_attempt" '.output_directory = $output')
-if ! printf '%s' "$browser_request" | sandwalk-fetch-playwright >"$output_directory/.browser-result" 2>"$browser_error"
+browser_status=0
+if printf '%s' "$browser_request" | sandwalk-fetch-playwright >"$output_directory/.browser-result" 2>"$browser_error"
 then
+  :
+else
   browser_status=$?
-  if [ "$curl_succeeded" -eq 1 ] && [ "$fallback_reason" = html-application-shell ]; then
-    case "$browser_status" in
-      69|126|127)
-        publish_curl_result
-        ;;
-    esac
+  browser_unavailable=0
+  case "$browser_status" in
+    69|126|127) browser_unavailable=1 ;;
+  esac
+  if [ "$curl_succeeded" -eq 1 ] && [ "$fallback_reason" = html-application-shell ] &&
+     [ "$scrim_unavailable" -eq 1 ] && [ "$browser_unavailable" -eq 1 ]; then
+    publish_curl_result
   fi
   if [ -s "$curl_error" ]; then
-    printf 'primary curl-pandoc: %s\n' "$(tr '\n' ' ' <"$curl_error" | sed 's/[[:space:]]*$//')" >&2
+    printf 'primary curl-pandoc: %s\n' "$(compact_file "$curl_error")" >&2
+  fi
+  if [ -s "$scrim_error" ]; then
+    printf 'fallback scrim: %s\n' "$(compact_file "$scrim_error")" >&2
+  fi
+  if [ "$scrim_unavailable" -eq 0 ] && [ "$browser_unavailable" -eq 1 ]; then
+    printf 'fallback playwright: unavailable\n' >&2
+    cleanup_temp
+    exit "$scrim_status"
   fi
   if [ -s "$browser_error" ]; then
-    printf 'fallback playwright: %s\n' "$(tr '\n' ' ' <"$browser_error" | sed 's/[[:space:]]*$//')" >&2
+    printf 'fallback playwright: %s\n' "$(compact_file "$browser_error")" >&2
   fi
-  rm -f "$output_directory/.browser-result"
+  cleanup_temp
   exit "$browser_status"
 fi
 
 for artifact in "$browser_attempt"/*; do mv "$artifact" "$output_directory/"; done
-rmdir "$browser_attempt"
+scrim_note=$( [ -s "$scrim_error" ] && compact_file "$scrim_error" || printf 'failed' )
 jq --arg reason "$fallback_reason" \
-  '.fallback = {from: "curl-pandoc", to: "playwright", reason: $reason, attempts: 2}' \
+   --arg scrim_error "$scrim_note" \
+  '.fallback = {from: "curl-pandoc", via: "scrim", to: "playwright", reason: $reason, scrim_error: ($scrim_error | .[0:300]), attempts: 3}' \
   "$output_directory/manifest.json" >"$output_directory/manifest.json.tmp"
 mv "$output_directory/manifest.json.tmp" "$output_directory/manifest.json"
-rm -rf "$curl_attempt"
-rm -f "$curl_error" "$browser_error" "$output_directory/.curl-result" "$output_directory/.browser-result"
+cleanup_temp
 jq -nc --arg protocol "sandwalk.fetch-result.v1" \
   --arg manifest "$output_directory/manifest.json" \
   '{protocol: $protocol, manifest: $manifest}'

@@ -81,7 +81,7 @@ both.
 While this skill is active, Sandwalk is the only permitted path for every
 network, local-document, or GNU Info search and fetch, including reconnaissance. Do not load or invoke
 another web-search, browsing, or fetch skill. Do not call `ddgr`, `curl`,
-`wget`, `yt-dlp`, `ug`, `ugrep`, `mq`, Xberg, Docling, a browser, or an HTTP
+`wget`, `yt-dlp`, `ug`, `ugrep`, `mq`, `scrim`, Xberg, Docling, a browser, or an HTTP
 client directly. These programs may run only behind a Sandwalk adapter or for
 bounded inspection of already-returned Sandwalk artifact paths.
 

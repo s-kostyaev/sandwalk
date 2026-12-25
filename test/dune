@@ -21,6 +21,8 @@
   ../adapters/qmd-search
   ../adapters/web-fetch
   ../adapters/curl-pandoc-fetch
+  ../adapters/scrim-fetch
+  ../adapters/scrim-render
   ../adapters/playwright-fetch
   ../adapters/playwright-render
   ../adapters/arxiv-html-filter.lua

@@ -13,6 +13,8 @@
   (qmd-index as sandwalk-index-qmd)
   (web-fetch as sandwalk-fetch-web)
   (curl-pandoc-fetch as sandwalk-fetch-curl-pandoc)
+  (scrim-fetch as sandwalk-fetch-scrim)
+  (scrim-render as sandwalk-scrim-render)
   (playwright-fetch as sandwalk-fetch-playwright)
   (playwright-render as sandwalk-playwright-render)
   (arxiv-html-filter.lua as sandwalk-arxiv-html-filter.lua)
