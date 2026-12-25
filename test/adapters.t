@@ -86,11 +86,14 @@ metadata and source file.
   $ test -s texiq-output/original/ellama.info
 
   $ mkdir fetch-output
-  $ MQ_TEST_LOG="$PWD/mq.log" PATH="$PWD/fakes:$PATH" \
+  $ PANDOC_TEST_LOG="$PWD/curl-pandoc.log" MQ_TEST_LOG="$PWD/mq.log" PATH="$PWD/fakes:$PATH" \
   >   ../adapters/curl-pandoc-fetch <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/start","output_directory":"fetch-output"}
   > EOF
   {"protocol":"sandwalk.fetch-result.v1","manifest":"fetch-output/manifest.json"}
+
+  $ grep -q 'web-html-filter\.lua' curl-pandoc.log
+  $ jq -e '.adapter.filter_sha256 | test("^[0-9a-f]{64}$")' fetch-output/manifest.json >/dev/null
 
   $ cat fetch-output/document.md
   # Fetched title
@@ -138,14 +141,15 @@ Scrim fetch publishes the rendered DOM, scrim metadata, and normalized Markdown
 through the ordinary fetch protocol.
 
   $ mkdir scrim-output
-  $ SCRIM_TEST_LOG="$PWD/scrim.log" PATH="$PWD/fakes:$PATH" \
+  $ PANDOC_TEST_LOG="$PWD/scrim-pandoc.log" SCRIM_TEST_LOG="$PWD/scrim.log" PATH="$PWD/fakes:$PATH" \
   >   ../adapters/scrim-fetch <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/application","output_directory":"scrim-output"}
   > EOF
   {"protocol":"sandwalk.fetch-result.v1","manifest":"scrim-output/manifest.json"}
 
-  $ jq -r '[.adapter.name, .adapter.extraction_profile, .browser.classification, .artifacts.rendered_dom, .queryability_check.ok] | @tsv' scrim-output/manifest.json
-  scrim	scrim-rendered-dom-to-gfm-no-raw-html-v1	content	rendered-dom.html	true
+  $ grep -q 'web-html-filter\.lua' scrim-pandoc.log
+  $ jq -r '[.adapter.name, .adapter.extraction_profile, (.adapter.filter_sha256 | test("^[0-9a-f]{64}$")), .browser.classification, .artifacts.rendered_dom, .queryability_check.ok] | @tsv' scrim-output/manifest.json
+  scrim	scrim-rendered-dom-to-gfm-no-raw-html-v1	true	content	rendered-dom.html	true
 
   $ cat scrim.log
   https://example.test/application
@@ -208,8 +212,27 @@ scrim's native Markdown when available and rejects degraded output otherwise.
 
   $ test ! -e scrim-degraded-no-fallback-output/manifest.json
 
-Playwright fetch also rejects degraded Pandoc `[TABLE]` collapses before
-publishing a manifest.
+Degraded native Markdown fallbacks and whitespace-only Pandoc output are also
+rejected.
+
+  $ mkdir scrim-degraded-bad-fallback-output
+  $ PANDOC_FAKE_TABLE_DEGRADATION=1 SCRIM_FAKE_DEGRADED_MARKDOWN=1 PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/scrim-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/table-layout","output_directory":"scrim-degraded-bad-fallback-output"}
+  > EOF
+  scrim fetch pandoc normalization degraded with no usable markdown fallback
+  [65]
+
+  $ mkdir scrim-whitespace-output
+  $ PANDOC_FAKE_WHITESPACE=1 SCRIM_FAKE_NO_MARKDOWN=1 PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/scrim-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/blank","output_directory":"scrim-whitespace-output"}
+  > EOF
+  scrim fetch pandoc normalization degraded with no usable markdown fallback
+  [65]
+
+Playwright fetch also rejects degraded Pandoc `[TABLE]` and whitespace-only
+collapses before publishing a manifest.
 
   $ mkdir browser-degraded-output
   $ PANDOC_FAKE_TABLE_DEGRADATION=1 PATH="$PWD/fakes:$PATH" \
@@ -221,18 +244,27 @@ publishing a manifest.
 
   $ test ! -e browser-degraded-output/manifest.json
 
+  $ mkdir browser-whitespace-output
+  $ PANDOC_FAKE_WHITESPACE=1 PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/playwright-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/blank","output_directory":"browser-whitespace-output"}
+  > EOF
+  browser fetch pandoc normalization degraded
+  [65]
+
 Playwright fetch publishes the rendered DOM, browser metadata, and normalized
 Markdown through the ordinary fetch protocol.
 
   $ mkdir browser-output
-  $ PLAYWRIGHT_TEST_LOG="$PWD/playwright.log" PATH="$PWD/fakes:$PATH" \
+  $ PANDOC_TEST_LOG="$PWD/playwright-pandoc.log" PLAYWRIGHT_TEST_LOG="$PWD/playwright.log" PATH="$PWD/fakes:$PATH" \
   >   ../adapters/playwright-fetch <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/application","output_directory":"browser-output"}
   > EOF
   {"protocol":"sandwalk.fetch-result.v1","manifest":"browser-output/manifest.json"}
 
-  $ jq -r '[.adapter.name, .adapter.extraction_profile, .browser.classification, .artifacts.rendered_dom, .queryability_check.ok] | @tsv' browser-output/manifest.json
-  playwright	playwright-rendered-dom-to-gfm-no-raw-html-v1	content	rendered-dom.html	true
+  $ grep -q 'web-html-filter\.lua' playwright-pandoc.log
+  $ jq -r '[.adapter.name, .adapter.extraction_profile, (.adapter.filter_sha256 | test("^[0-9a-f]{64}$")), .browser.classification, .artifacts.rendered_dom, .queryability_check.ok] | @tsv' browser-output/manifest.json
+  playwright	playwright-rendered-dom-to-gfm-no-raw-html-v1	true	content	rendered-dom.html	true
 
   $ cat playwright.log
   https://example.test/application
@@ -365,6 +397,17 @@ Scrim login-wall, paywall, and contract rejections never escalate to Playwright.
 
   $ test ! -e login-playwright.log
 
+  $ mkdir web-scrim-paywall-output
+  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=paywall \
+  >   PLAYWRIGHT_TEST_LOG="$PWD/paywall-playwright.log" \
+  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/paywall","output_directory":"web-scrim-paywall-output"}
+  > EOF
+  fallback scrim: scrim result classified as paywall
+  [65]
+
+  $ test ! -e paywall-playwright.log
+
   $ mkdir web-scrim-contract-output
   $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CONTRACT_ERROR=1 \
   >   PLAYWRIGHT_TEST_LOG="$PWD/contract-playwright.log" \
@@ -375,6 +418,35 @@ Scrim login-wall, paywall, and contract rejections never escalate to Playwright.
   [64]
 
   $ test ! -e contract-playwright.log
+
+When scrim is unavailable and Playwright fails with a target error, web-fetch
+reports `fallback scrim: unavailable` so Sandwalk preserves Playwright's target
+domain rather than misclassifying it as environment.
+
+  $ mkdir web-no-scrim-pw-target-output
+  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  >   PLAYWRIGHT_FAKE_CLASSIFICATION=bot-challenge \
+  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-no-scrim-pw-target-output"}
+  > EOF
+  fallback scrim: unavailable
+  fallback playwright: browser result classified as bot-challenge
+  [65]
+
+When both scrim and Playwright are unavailable for a bot-challenge, web-fetch
+rejects the challenge instead of publishing the curl result.
+
+  $ mkdir web-challenge-no-browsers-output
+  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  >   PLAYWRIGHT_FAKE_UNAVAILABLE=1 \
+  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-challenge-no-browsers-output"}
+  > EOF
+  fallback scrim: scrim is unavailable; install it with `brew install strelov1/scrim/scrim`
+  fallback playwright: Chromium is unavailable; run `uv run --with playwright==1.65.2 playwright install chromium`
+  [69]
+
+  $ test ! -e web-challenge-no-browsers-output/manifest.json
 
 When scrim runs and fails with a target error while Playwright is unavailable,
 web-fetch preserves scrim's target exit status instead of blaming Chromium.

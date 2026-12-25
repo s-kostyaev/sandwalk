@@ -19,8 +19,6 @@ mkdir -p "$output_directory"
 curl_attempt="$output_directory/.curl-attempt"
 scrim_attempt="$output_directory/.scrim-attempt"
 browser_attempt="$output_directory/.browser-attempt"
-mkdir "$curl_attempt"
-curl_request=$(printf '%s' "$request" | jq --arg output "$curl_attempt" '.output_directory = $output')
 curl_error="$output_directory/.curl-error"
 scrim_error="$output_directory/.scrim-error"
 browser_error="$output_directory/.browser-error"
@@ -36,8 +34,17 @@ cleanup_temp() {
   rm -f "$curl_error" "$scrim_error" "$browser_error" \
     "$output_directory/.curl-result" \
     "$output_directory/.scrim-result" \
-    "$output_directory/.browser-result"
+    "$output_directory/.browser-result" \
+    "$output_directory/manifest.json.tmp"
 }
+
+trap cleanup_temp EXIT
+trap 'cleanup_temp; exit 129' HUP
+trap 'cleanup_temp; exit 130' INT
+trap 'cleanup_temp; exit 143' TERM
+
+mkdir -p "$curl_attempt"
+curl_request=$(printf '%s' "$request" | jq --arg output "$curl_attempt" '.output_directory = $output')
 
 publish_curl_result() {
   for artifact in "$curl_attempt"/*; do mv "$artifact" "$output_directory/"; done
@@ -87,21 +94,20 @@ else
   case "$curl_status" in
     64|66|69|78|126|127)
       [ -s "$curl_error" ] && cat "$curl_error" >&2
-      cleanup_temp
       exit "$curl_status"
       ;;
   esac
   content_type=$(sed -nE 's/^[Cc]ontent-[Tt]ype:[[:space:]]*([^[:space:];]+).*/\1/p' "$curl_attempt/headers.txt" 2>/dev/null | tail -n 1)
   case "$content_type" in
-    application/pdf) cat "$curl_error" >&2; cleanup_temp; exit 65 ;;
+    application/pdf) cat "$curl_error" >&2; exit 65 ;;
   esac
   case "$url" in
-    *.pdf|*.pdf\?*|*.pdf#*) cat "$curl_error" >&2; cleanup_temp; exit 65 ;;
+    *.pdf|*.pdf\?*|*.pdf#*) cat "$curl_error" >&2; exit 65 ;;
   esac
   fallback_reason=primary-adapter-failed
 fi
 
-mkdir "$scrim_attempt"
+mkdir -p "$scrim_attempt"
 scrim_request=$(printf '%s' "$request" | jq --arg output "$scrim_attempt" '.output_directory = $output')
 scrim_status=0
 if printf '%s' "$scrim_request" | sandwalk-fetch-scrim >"$output_directory/.scrim-result" 2>"$scrim_error"
@@ -129,7 +135,6 @@ case "$scrim_status" in
     if [ -s "$scrim_error" ]; then
       printf 'fallback scrim: %s\n' "$(compact_file "$scrim_error")" >&2
     fi
-    cleanup_temp
     exit 64
     ;;
   69|126|127)
@@ -141,13 +146,12 @@ case "$scrim_status" in
         printf 'primary curl-pandoc: %s\n' "$(compact_file "$curl_error")" >&2
       fi
       printf 'fallback scrim: %s\n' "$(compact_file "$scrim_error")" >&2
-      cleanup_temp
       exit 65
     fi
     ;;
 esac
 
-mkdir "$browser_attempt"
+mkdir -p "$browser_attempt"
 browser_request=$(printf '%s' "$request" | jq --arg output "$browser_attempt" '.output_directory = $output')
 browser_status=0
 if printf '%s' "$browser_request" | sandwalk-fetch-playwright >"$output_directory/.browser-result" 2>"$browser_error"
@@ -166,23 +170,26 @@ else
   if [ -s "$curl_error" ]; then
     printf 'primary curl-pandoc: %s\n' "$(compact_file "$curl_error")" >&2
   fi
-  if [ -s "$scrim_error" ]; then
-    printf 'fallback scrim: %s\n' "$(compact_file "$scrim_error")" >&2
+  if [ "$scrim_unavailable" -eq 1 ] && [ "$browser_unavailable" -eq 0 ]; then
+    printf 'fallback scrim: unavailable\n' >&2
+  elif [ -s "$scrim_error" ]; then
+    scrim_msg=$(compact_file "$scrim_error")
+    printf 'fallback scrim: %s\n' "${scrim_msg:-failed}" >&2
   fi
   if [ "$scrim_unavailable" -eq 0 ] && [ "$browser_unavailable" -eq 1 ]; then
     printf 'fallback playwright: unavailable\n' >&2
-    cleanup_temp
     exit "$scrim_status"
   fi
   if [ -s "$browser_error" ]; then
-    printf 'fallback playwright: %s\n' "$(compact_file "$browser_error")" >&2
+    browser_msg=$(compact_file "$browser_error")
+    printf 'fallback playwright: %s\n' "${browser_msg:-failed}" >&2
   fi
-  cleanup_temp
   exit "$browser_status"
 fi
 
 for artifact in "$browser_attempt"/*; do mv "$artifact" "$output_directory/"; done
-scrim_note=$( [ -s "$scrim_error" ] && compact_file "$scrim_error" || printf 'failed' )
+scrim_note=$( [ -s "$scrim_error" ] && compact_file "$scrim_error" || true )
+[ -n "$scrim_note" ] || scrim_note=failed
 jq --arg reason "$fallback_reason" \
    --arg scrim_error "$scrim_note" \
   '.fallback = {from: "curl-pandoc", via: "scrim", to: "playwright", reason: $reason, scrim_error: ($scrim_error | .[0:300]), attempts: 3}' \

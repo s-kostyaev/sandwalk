@@ -139,7 +139,7 @@ let explanation = function
   | "FETCH_ADAPTER_FAILED" ->
     Some
       ( "The fetch adapter exited unsuccessfully, timed out, or returned invalid JSON."
-      , "Verify the selected adapter and its normalizer are on PATH. Info hits require `texiq`; semantic hits require an unchanged Sandwalk QMD index; the default web fallback requires the pinned Playwright Chromium runtime; local rich documents require Docling and a sandbox-readable source root." )
+      , "Verify the selected adapter and its normalizer are on PATH. Info hits require `texiq`; semantic hits require an unchanged Sandwalk QMD index; the default web fallback prefers `scrim` and escalates to the pinned Playwright Chromium runtime when needed; local rich documents require Docling and a sandbox-readable source root." )
   | "VISUAL_RENDER_FAILED" ->
     Some
       ( "The retained document page could not be rendered into bounded visual evidence."

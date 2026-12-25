@@ -22,6 +22,7 @@ WAIT_PROFILE = "scrim-settle-scroll-v1"
 PROCESS_TIMEOUT_SECONDS = 60
 MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
 MAX_RESPONSE_LINE_BYTES = MAX_ARTIFACT_BYTES * 2
+MAX_STDERR_BYTES = 4 * 1024
 
 CHALLENGE = re.compile(
     r"captcha|verify (?:that )?you are (?:a )?human|automated process|"
@@ -72,7 +73,7 @@ PREPARE_DOM_JS = """(() => {
       try { st = useScrim ? __scrim.computed(el) : getComputedStyle(el); }
       catch (_) { continue; }
       if (!st) continue;
-      if (st.display === "none" || st.contentVisibility === "hidden") {
+      if (st.display === "none" || st.contentVisibility === "hidden" || st.cv === "hidden") {
         displayHidden.push(el);
         continue;
       }
@@ -264,9 +265,36 @@ def read_scrim_version(scrim_bin: str) -> str:
     return first_line[0] if first_line else "scrim"
 
 
+async def drain_stderr(
+    stream: asyncio.StreamReader | None,
+    captured: bytearray,
+) -> None:
+    if stream is None:
+        return
+    while True:
+        chunk = await stream.read(4_096)
+        if not chunk:
+            break
+        remaining = MAX_STDERR_BYTES - len(captured)
+        if remaining > 0:
+            captured.extend(chunk[:remaining])
+
+
+def safe_kill(process: asyncio.subprocess.Process) -> None:
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
+
+
 class ScrimClient:
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        stderr_buffer: bytearray,
+    ) -> None:
         self._process = process
+        self._stderr_buffer = stderr_buffer
         self._buffer = bytearray()
         self._next_id = 0
 
@@ -300,6 +328,8 @@ class ScrimClient:
         while True:
             newline = self._buffer.find(b"\n")
             if newline != -1:
+                if newline > MAX_RESPONSE_LINE_BYTES:
+                    raise RuntimeError("scrim response exceeds the bounded size limit")
                 line = bytes(self._buffer[:newline])
                 del self._buffer[: newline + 1]
                 return line
@@ -308,13 +338,12 @@ class ScrimClient:
             chunk = await self._process.stdout.read(65_536)
             if not chunk:
                 if self._buffer:
+                    if len(self._buffer) > MAX_RESPONSE_LINE_BYTES:
+                        raise RuntimeError("scrim response exceeds the bounded size limit")
                     line = bytes(self._buffer)
                     self._buffer.clear()
                     return line
-                stderr_text = ""
-                if self._process.stderr is not None:
-                    stderr_bytes = await self._process.stderr.read(4_096)
-                    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                stderr_text = self._stderr_buffer.decode("utf-8", errors="replace").strip()
                 detail = f": {stderr_text}" if stderr_text else ""
                 raise RuntimeError(f"scrim process exited unexpectedly{detail}")
             self._buffer.extend(chunk)
@@ -352,7 +381,9 @@ async def render(args: argparse.Namespace) -> None:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    client = ScrimClient(process)
+    stderr_buffer = bytearray()
+    stderr_task = asyncio.create_task(drain_stderr(process.stderr, stderr_buffer))
+    client = ScrimClient(process, stderr_buffer)
     try:
         goto_response = await client.send({"cmd": "goto", "url": args.url})
         if not goto_response.get("ok"):
@@ -365,12 +396,19 @@ async def render(args: argparse.Namespace) -> None:
             if isinstance(result_payload, dict)
             else None
         )
-        if not isinstance(status, int):
+        if isinstance(status, bool) or not isinstance(status, int):
             raise RuntimeError("scrim navigation returned no HTTP status")
 
         final_url = goto_response.get("url")
         if not isinstance(final_url, str) or not final_url:
             raise RuntimeError("scrim navigation returned no final URL")
+
+        if final_url != args.url and final_url != "about:blank":
+            await validate_public_url(
+                final_url,
+                host_cache,
+                error_context="scrim final URL",
+            )
 
         if status == 0:
             text_response = await client.send({"cmd": "text"})
@@ -414,7 +452,10 @@ async def render(args: argparse.Namespace) -> None:
                     md_bytes = md_response["result"].encode("utf-8")
                     if md_bytes and len(md_bytes) <= MAX_ARTIFACT_BYTES:
                         args.markdown.write_bytes(md_bytes)
-            await client.send({"cmd": "eval", "js": PREPARE_DOM_JS})
+            eval_response = await client.send({"cmd": "eval", "js": PREPARE_DOM_JS})
+            if not eval_response.get("ok") or eval_response.get("result") != "ok":
+                detail = eval_response.get("error") or eval_response.get("result") or "unknown eval error"
+                raise RuntimeError(f"scrim DOM preparation failed: {detail}")
 
         html_response = await client.send({"cmd": "html"})
         if not html_response.get("ok") or not isinstance(html_response.get("result"), str):
@@ -447,22 +488,34 @@ async def render(args: argparse.Namespace) -> None:
         try:
             await asyncio.wait_for(process.wait(), timeout=2)
         except asyncio.TimeoutError:
-            process.kill()
+            safe_kill(process)
             await process.wait()
     finally:
         if process.returncode is None:
-            process.kill()
+            safe_kill(process)
             await process.wait()
+        stderr_task.cancel()
+        try:
+            await stderr_task
+        except asyncio.CancelledError:
+            pass
 
 
 async def bounded_render(args: argparse.Namespace) -> None:
     await asyncio.wait_for(render(args), timeout=PROCESS_TIMEOUT_SECONDS)
 
 
+def format_error(error: Exception) -> str:
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return f"scrim render timed out after {PROCESS_TIMEOUT_SECONDS}s"
+    message = str(error).strip()
+    return message or type(error).__name__
+
+
 def exit_code_for_error(error: Exception) -> int:
     if isinstance(error, ValueError):
         return 64
-    message = str(error)
+    message = format_error(error)
     if (
         isinstance(error, (PermissionError, FileNotFoundError))
         or "scrim is unavailable" in message
@@ -479,12 +532,12 @@ def main() -> None:
             print(read_scrim_version(find_scrim()))
             return
         except Exception as error:
-            print(str(error), file=sys.stderr)
+            print(format_error(error), file=sys.stderr)
             raise SystemExit(exit_code_for_error(error)) from error
     try:
         asyncio.run(bounded_render(args))
     except Exception as error:
-        print(str(error), file=sys.stderr)
+        print(format_error(error), file=sys.stderr)
         raise SystemExit(exit_code_for_error(error)) from error
 
 

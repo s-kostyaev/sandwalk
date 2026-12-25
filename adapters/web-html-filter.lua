@@ -3,7 +3,8 @@
 -- 2. Prevents `gfm-raw_html` from collapsing HTML tables into literal `[TABLE]`:
 --    - simple tables with `<br>` (`LineBreak`) replace line breaks with spaces so
 --      they stay clean GFM pipe tables;
---    - layout / multi-block / nested tables are linearized into Markdown blocks.
+--    - layout / multi-block / nested tables (and spans/multi-head/foot tables on
+--      Pandoc < 3.2) are linearized into Markdown blocks without losing content.
 
 local function is_svg_data_uri(src)
   if type(src) ~= "string" then
@@ -40,14 +41,42 @@ local function sanitize_cell_inlines(blk)
     LineBreak = function()
       return pandoc.Space()
     end,
-    Image = Image,
   })
 end
 
+local function has_visible_inlines(inlines)
+  if pandoc.utils.stringify(inlines):match("%S") then
+    return true
+  end
+  local found_media = false
+  pandoc.walk_inline(pandoc.Span(inlines), {
+    Image = function()
+      found_media = true
+    end,
+  })
+  return found_media
+end
+
+local strict_pipe_tables = PANDOC_VERSION < pandoc.types.Version("3.2")
+
 local function table_needs_linearization(tbl)
+  if strict_pipe_tables then
+    if tbl.head and #(tbl.head.rows or {}) > 1 then
+      return true
+    end
+    if tbl.foot and #(tbl.foot.rows or {}) > 0 then
+      return true
+    end
+    if #(tbl.bodies or {}) > 1 then
+      return true
+    end
+  end
   local function check_rows(rows)
     for _, row in ipairs(rows or {}) do
       for _, cell in ipairs(row.cells or {}) do
+        if strict_pipe_tables and ((cell.row_span or 1) > 1 or (cell.col_span or 1) > 1) then
+          return true
+        end
         local blocks = unwrap_simple_blocks(cell.contents or {})
         if #blocks > 1 then
           return true
@@ -65,6 +94,9 @@ local function table_needs_linearization(tbl)
     return true
   end
   for _, body in ipairs(tbl.bodies or {}) do
+    if strict_pipe_tables and #(body.head or {}) > 0 then
+      return true
+    end
     if check_rows(body.head) or check_rows(body.body) then
       return true
     end
@@ -132,10 +164,10 @@ local function linearize_table(tbl)
         for _, blocks in ipairs(unpacked_cells) do
           for _, blk in ipairs(blocks) do
             local content = blk.content or {}
-            if pandoc.utils.stringify(content):match("%S") then
+            if has_visible_inlines(content) then
               if #row_inlines > 0 then
                 row_inlines:insert(pandoc.Space())
-                row_inlines:insert(pandoc.Str("|"))
+                row_inlines:insert(pandoc.Str("·"))
                 row_inlines:insert(pandoc.Space())
               end
               row_inlines:extend(content)

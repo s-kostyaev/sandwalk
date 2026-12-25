@@ -164,5 +164,16 @@ uses scrim as the first JS fallback:
   $ jq -r '[.adapter.name, .fallback.from, .fallback.to, .fallback.reason] | @tsv' "$PWD/fetch-scrim-out/manifest.json"
   scrim	curl-pandoc	scrim	bot-challenge
 
+When scrim is unavailable and Playwright fails with a target error, swq keeps
+the target error domain instead of misclassifying it as environment:
+
+  $ out=$(CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  >   PLAYWRIGHT_FAKE_CLASSIFICATION=bot-challenge \
+  >   PATH="$PWD/fakes:$PATH" \
+  >   swq fetch "https://example.test/challenge" --out-dir "$PWD/fetch-pw-target-out")
+  [1]
+  $ printf '%s\n' "$out" | jq -c '{ok, code: .error.code, is_target: (.error.message | contains("[target, exit 65]"))}'
+  {"ok":false,"code":"FETCH_ADAPTER_FAILED","is_target":true}
+
   $ ls -A "$PWD/swq-cache-bad"
   $ kill "$SERVER_PID" 2>/dev/null || true

@@ -27,7 +27,13 @@ metadata="$output_directory/browser-metadata.json"
 document="$output_directory/document.md"
 manifest="$output_directory/manifest.json"
 manifest_temporary="$output_directory/manifest.json.tmp"
-trap 'rm -f "$manifest_temporary"' EXIT HUP INT TERM
+cleanup() {
+  rm -f "$manifest_temporary"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 rm -f "$manifest" "$manifest_temporary"
 
 sandwalk-playwright-render \
@@ -65,6 +71,25 @@ resolve_web_html_filter() {
   printf '%s\n' "$candidate"
 }
 
+is_degraded_markdown() {
+  md_file=$1
+  visible_chars=$2
+  [ -s "$md_file" ] || return 0
+  grep -q '[^[:space:]]' "$md_file" || return 0
+  md_bytes=$(wc -c <"$md_file" | tr -d ' ')
+  if [ "$md_bytes" -le 64 ]; then
+    compact=$(head -c 64 "$md_file" | tr -d '[:space:]')
+    [ "$compact" != '[TABLE]' ] || return 0
+  fi
+  if [ "$visible_chars" -ge 200 ] && [ "$md_bytes" -lt 25 ]; then
+    return 0
+  fi
+  if [ "$visible_chars" -ge 500 ] && [ $((md_bytes * 10)) -lt "$visible_chars" ]; then
+    return 0
+  fi
+  return 1
+}
+
 web_filter=$(resolve_web_html_filter)
 visible_text_characters=$(jq '.visible_text_characters // 0' "$metadata")
 pandoc --from=html --to=gfm-raw_html --wrap=none \
@@ -73,11 +98,7 @@ pandoc --from=html --to=gfm-raw_html --wrap=none \
   printf '%s\n' 'browser fetch produced an empty Markdown document' >&2
   exit 65
 }
-doc_bytes=$(wc -c <"$document" | tr -d ' ')
-compact_doc=$(tr -d '[:space:]' <"$document")
-if [ "$compact_doc" = '[TABLE]' ] ||
-   ([ "$visible_text_characters" -ge 200 ] && [ "$doc_bytes" -lt 25 ]) ||
-   ([ "$visible_text_characters" -ge 500 ] && [ $((doc_bytes * 10)) -lt "$visible_text_characters" ]); then
+if is_degraded_markdown "$document" "$visible_text_characters"; then
   printf '%s\n' 'browser fetch pandoc normalization degraded' >&2
   exit 65
 fi

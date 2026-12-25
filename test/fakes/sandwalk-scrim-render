@@ -37,11 +37,15 @@ cat >"$rendered" <<'EOF'
 EOF
 
 if [ -n "$markdown" ] && [ "${SCRIM_FAKE_NO_MARKDOWN:-0}" != 1 ]; then
-  cat >"$markdown" <<'EOF'
+  if [ "${SCRIM_FAKE_DEGRADED_MARKDOWN:-0}" = 1 ]; then
+    printf '[TABLE]\n' >"$markdown"
+  else
+    cat >"$markdown" <<'EOF'
 # Scrim rendered title
 
 This content was rendered by scrim native markdown fallback.
 EOF
+  fi
 fi
 
 classification=${SCRIM_FAKE_CLASSIFICATION:-content}

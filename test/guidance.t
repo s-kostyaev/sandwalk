@@ -15,7 +15,7 @@
   {"ok":true,"result":{"code":"SEARCH_SERVICE_FAILED","explanation":"The managed or external SearXNG service could not be prepared safely.","repair":"Run `sandwalk search-service status` for the effective configuration. For managed mode, verify that Docker uses a local context; use `sandwalk search-service start` for detailed diagnostics."}}
 
   $ sandwalk explain FETCH_ADAPTER_FAILED
-  {"ok":true,"result":{"code":"FETCH_ADAPTER_FAILED","explanation":"The fetch adapter exited unsuccessfully, timed out, or returned invalid JSON.","repair":"Verify the selected adapter and its normalizer are on PATH. Info hits require `texiq`; semantic hits require an unchanged Sandwalk QMD index; the default web fallback requires the pinned Playwright Chromium runtime; local rich documents require Docling and a sandbox-readable source root."}}
+  {"ok":true,"result":{"code":"FETCH_ADAPTER_FAILED","explanation":"The fetch adapter exited unsuccessfully, timed out, or returned invalid JSON.","repair":"Verify the selected adapter and its normalizer are on PATH. Info hits require `texiq`; semantic hits require an unchanged Sandwalk QMD index; the default web fallback prefers `scrim` and escalates to the pinned Playwright Chromium runtime when needed; local rich documents require Docling and a sandbox-readable source root."}}
 
   $ sandwalk explain INDEX_ADAPTER_FAILED
   {"ok":true,"result":{"code":"INDEX_ADAPTER_FAILED","explanation":"The local ingest or QMD indexing process exited unsuccessfully or timed out.","repair":"Verify `qmd`, `rg`, `jq`, and the required document normalizers are on PATH. Run `qmd doctor` when model loading or device selection fails; use `QMD_FORCE_CPU=1` only when acceleration is unavailable or prohibited by the sandbox."}}

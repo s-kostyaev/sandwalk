@@ -89,7 +89,10 @@ opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.8.0
 ```
 
 Install only the runtime tools needed by the source and export adapters you
-use. The browser fallback additionally needs its matching Chromium runtime:
+use. The default web JS fallback uses `scrim` first
+(`brew install strelov1/scrim/scrim` on macOS arm64, or Nix / Cargo source
+build on Linux) and escalates to Playwright/Chromium only when `scrim` is
+unavailable or cannot render a page:
 
 ```console
 uv run --with playwright==1.65.2 playwright install chromium

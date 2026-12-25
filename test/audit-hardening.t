@@ -206,8 +206,13 @@ status=0 network failures and private-redirect rejection), and classifies errors
   >         if cmd == "quit":
   >             break
   >         elif cmd == "goto":
+  >             if mode == "bad-json":
+  >                 print("not-json", flush=True)
+  >                 continue
   >             if mode == "dead":
   >                 resp = {"id": rid, "ok": True, "result": {"status": 0}, "url": req["url"]}
+  >             elif mode == "private-dead":
+  >                 resp = {"id": rid, "ok": True, "result": {"status": 0}, "url": "http://127.0.0.1:9999/secret"}
   >             elif mode == "private-redirect":
   >                 resp = {"id": rid, "ok": True, "result": {"status": 200}, "url": "http://127.0.0.1/secret"}
   >             else:
@@ -221,7 +226,8 @@ status=0 network failures and private-redirect rejection), and classifies errors
   >         elif cmd == "markdown":
   >             resp = {"id": rid, "ok": True, "result": "# Article\n\nBody from scrim markdown.\n", "url": cur_url}
   >         elif cmd == "eval":
-  >             resp = {"id": rid, "ok": True, "result": "ok", "url": cur_url}
+  >             res = "ERR:boom" if mode == "eval-err" else "ok"
+  >             resp = {"id": rid, "ok": True, "result": res, "url": cur_url}
   >         elif cmd == "html":
   >             resp = {"id": rid, "ok": True, "result": "<!DOCTYPE html><html><body><main><h1>Article</h1><p>Body</p></main></body></html>", "url": cur_url}
   >         else:
@@ -253,11 +259,32 @@ status=0 network failures and private-redirect rejection), and classifies errors
   scrim final URL does not resolve to a public address
   [64]
 
+  $ FAKE_SCRIM_MODE=private-dead PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-pdead.html \
+  >   --metadata scrim-pdead.json
+  scrim final URL does not resolve to a public address
+  [64]
+
   $ FAKE_SCRIM_MODE=dead PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
   >   --url "https://93.184.216.34/article" \
   >   --rendered-dom scrim-dead.html \
   >   --metadata scrim-dead.json
   Navigation failed: connection refused
+  [65]
+
+  $ FAKE_SCRIM_MODE=bad-json PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-badjson.html \
+  >   --metadata scrim-badjson.json
+  scrim returned invalid JSON output
+  [65]
+
+  $ FAKE_SCRIM_MODE=eval-err PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-evalerr.html \
+  >   --metadata scrim-evalerr.json
+  scrim DOM preparation failed: ERR:boom
   [65]
 
   $ python3 - <<'PY'
@@ -273,6 +300,8 @@ status=0 network failures and private-redirect rejection), and classifies errors
   > assert mod.exit_code_for_error(ValueError("bad url")) == 64
   > assert mod.exit_code_for_error(FileNotFoundError("scrim is unavailable")) == 69
   > assert mod.exit_code_for_error(RuntimeError("scrim navigation failed")) == 65
+  > assert "timed out" in mod.format_error(TimeoutError())
+  > assert 'st.cv === "hidden"' in mod.PREPARE_DOM_JS
   > print("scrim_checks_ok")
   > PY
   scrim_checks_ok

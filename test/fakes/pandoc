@@ -87,6 +87,8 @@ Seven.
 Eight.'
 elif [ "${PANDOC_FAKE_TABLE_DEGRADATION:-}" = 1 ]; then
   output='[TABLE]'
+elif [ "${PANDOC_FAKE_WHITESPACE:-}" = 1 ]; then
+  output='                              '
 elif [ "${PANDOC_FAKE_LARGE_DOCUMENT:-}" = 1 ]; then
   output='# Construction AI overview'
   i=0

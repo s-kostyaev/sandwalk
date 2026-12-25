@@ -36,6 +36,25 @@ resolve_web_html_filter() {
   printf '%s\n' "$candidate"
 }
 
+is_degraded_markdown() {
+  md_file=$1
+  visible_chars=$2
+  [ -s "$md_file" ] || return 0
+  grep -q '[^[:space:]]' "$md_file" || return 0
+  md_bytes=$(wc -c <"$md_file" | tr -d ' ')
+  if [ "$md_bytes" -le 64 ]; then
+    compact=$(head -c 64 "$md_file" | tr -d '[:space:]')
+    [ "$compact" != '[TABLE]' ] || return 0
+  fi
+  if [ "$visible_chars" -ge 200 ] && [ "$md_bytes" -lt 25 ]; then
+    return 0
+  fi
+  if [ "$visible_chars" -ge 500 ] && [ $((md_bytes * 10)) -lt "$visible_chars" ]; then
+    return 0
+  fi
+  return 1
+}
+
 mkdir -p "$output_directory"
 rendered="$output_directory/rendered-dom.html"
 scrim_markdown="$output_directory/.scrim-markdown.md"
@@ -43,7 +62,14 @@ metadata="$output_directory/scrim-metadata.json"
 document="$output_directory/document.md"
 manifest="$output_directory/manifest.json"
 manifest_temporary="$output_directory/manifest.json.tmp"
-trap 'rm -f "$manifest_temporary" "$scrim_markdown"' EXIT HUP INT TERM
+
+cleanup() {
+  rm -f "$manifest_temporary" "$scrim_markdown"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 rm -f "$manifest" "$manifest_temporary" "$scrim_markdown"
 
 sandwalk-scrim-render \
@@ -71,24 +97,11 @@ web_filter=$(resolve_web_html_filter)
 pandoc --from=html --to=gfm-raw_html --wrap=none \
   --lua-filter="$web_filter" "$rendered" >"$document"
 
-pandoc_degraded=0
-if [ ! -s "$document" ]; then
-  pandoc_degraded=1
-else
-  doc_bytes=$(wc -c <"$document" | tr -d ' ')
-  compact_doc=$(tr -d '[:space:]' <"$document")
-  if [ "$compact_doc" = '[TABLE]' ]; then
-    pandoc_degraded=1
-  elif [ "$visible_text_characters" -ge 200 ] && [ "$doc_bytes" -lt 25 ]; then
-    pandoc_degraded=1
-  elif [ "$visible_text_characters" -ge 500 ] && [ $((doc_bytes * 10)) -lt "$visible_text_characters" ]; then
-    pandoc_degraded=1
-  fi
-fi
-
 normalization_fallback=
-if [ "$pandoc_degraded" -eq 1 ]; then
-  if [ -s "$scrim_markdown" ] && mq "$scrim_markdown" '.tree' >/dev/null 2>&1; then
+if is_degraded_markdown "$document" "$visible_text_characters"; then
+  if [ -f "$scrim_markdown" ] &&
+     ! is_degraded_markdown "$scrim_markdown" "$visible_text_characters" &&
+     mq "$scrim_markdown" '.tree' >/dev/null 2>&1; then
     cp "$scrim_markdown" "$document"
     profile='scrim-native-markdown-fallback-v1'
     normalization_fallback='pandoc-degraded-to-scrim-markdown'
