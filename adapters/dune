@@ -17,6 +17,7 @@
   (scrim-render as sandwalk-scrim-render)
   (playwright-fetch as sandwalk-fetch-playwright)
   (playwright-render as sandwalk-playwright-render)
+  (web-html-filter.lua as sandwalk-web-html-filter.lua)
   (arxiv-html-filter.lua as sandwalk-arxiv-html-filter.lua)
   (file-fetch as sandwalk-fetch-file)
   (docling-fetch as sandwalk-fetch-docling)

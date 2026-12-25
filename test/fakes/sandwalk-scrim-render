@@ -13,11 +13,13 @@ fi
 
 url=
 rendered=
+markdown=
 metadata=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --url) url=$2; shift 2 ;;
     --rendered-dom) rendered=$2; shift 2 ;;
+    --markdown) markdown=$2; shift 2 ;;
     --metadata) metadata=$2; shift 2 ;;
     *) printf 'unexpected scrim argument: %s\n' "$1" >&2; exit 64 ;;
   esac
@@ -33,6 +35,14 @@ fi
 cat >"$rendered" <<'EOF'
 <!doctype html><html><body><main><h1>Scrim rendered title</h1><p>This content was rendered by scrim after JavaScript executed. It contains enough bounded semantic text for deterministic scrim adapter contract testing and represents an article rather than a challenge or application shell.</p></main></body></html>
 EOF
+
+if [ -n "$markdown" ] && [ "${SCRIM_FAKE_NO_MARKDOWN:-0}" != 1 ]; then
+  cat >"$markdown" <<'EOF'
+# Scrim rendered title
+
+This content was rendered by scrim native markdown fallback.
+EOF
+fi
 
 classification=${SCRIM_FAKE_CLASSIFICATION:-content}
 status=${SCRIM_FAKE_STATUS:-200}

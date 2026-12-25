@@ -183,6 +183,44 @@ fail before publishing a manifest.
 
   $ test ! -e scrim-network-error-output/manifest.json
 
+When Pandoc collapses rendered HTML into `[TABLE]`, scrim-fetch falls back to
+scrim's native Markdown when available and rejects degraded output otherwise.
+
+  $ mkdir scrim-degraded-fallback-output
+  $ PANDOC_FAKE_TABLE_DEGRADATION=1 PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/scrim-fetch <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/table-layout","output_directory":"scrim-degraded-fallback-output"}
+  > EOF
+  {"protocol":"sandwalk.fetch-result.v1","manifest":"scrim-degraded-fallback-output/manifest.json"}
+
+  $ jq -r '[.adapter.extraction_profile, .browser.normalization_fallback] | @tsv' scrim-degraded-fallback-output/manifest.json
+  scrim-native-markdown-fallback-v1	pandoc-degraded-to-scrim-markdown
+
+  $ grep -q 'scrim native markdown fallback' scrim-degraded-fallback-output/document.md
+
+  $ mkdir scrim-degraded-no-fallback-output
+  $ PANDOC_FAKE_TABLE_DEGRADATION=1 SCRIM_FAKE_NO_MARKDOWN=1 PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/scrim-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/table-layout","output_directory":"scrim-degraded-no-fallback-output"}
+  > EOF
+  scrim fetch pandoc normalization degraded with no usable markdown fallback
+  [65]
+
+  $ test ! -e scrim-degraded-no-fallback-output/manifest.json
+
+Playwright fetch also rejects degraded Pandoc `[TABLE]` collapses before
+publishing a manifest.
+
+  $ mkdir browser-degraded-output
+  $ PANDOC_FAKE_TABLE_DEGRADATION=1 PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/playwright-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/table-layout","output_directory":"browser-degraded-output"}
+  > EOF
+  browser fetch pandoc normalization degraded
+  [65]
+
+  $ test ! -e browser-degraded-output/manifest.json
+
 Playwright fetch publishes the rendered DOM, browser metadata, and normalized
 Markdown through the ordinary fetch protocol.
 

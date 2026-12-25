@@ -98,6 +98,26 @@ PREPARE_DOM_JS = """(() => {
   for (const el of Array.from(document.querySelectorAll("script, noscript, style, template"))) {
     if (el.isConnected) el.remove();
   }
+  for (const svg of Array.from(document.querySelectorAll("svg"))) {
+    if (!svg.isConnected) continue;
+    if (svg.getAttribute("aria-hidden") === "true") {
+      svg.remove();
+      continue;
+    }
+    const label = (svg.getAttribute("aria-label") || "").trim();
+    const titleEl = svg.querySelector("title");
+    const titleText = titleEl && titleEl.textContent ? titleEl.textContent.trim() : "";
+    let hasText = false;
+    for (const t of Array.from(svg.querySelectorAll("text"))) {
+      if (t.textContent && t.textContent.trim()) {
+        hasText = true;
+        break;
+      }
+    }
+    if (!label && !titleText && !hasText) {
+      svg.remove();
+    }
+  }
   const base = document.baseURI;
   for (const attribute of ["href", "src", "action"]) {
     for (const el of Array.from(document.querySelectorAll("[" + attribute + "]"))) {
@@ -118,6 +138,7 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--url")
     parser.add_argument("--rendered-dom", type=Path)
+    parser.add_argument("--markdown", type=Path)
     parser.add_argument("--metadata", type=Path)
     args = parser.parse_args()
     if args.version:
@@ -387,6 +408,12 @@ async def render(args: argparse.Namespace) -> None:
             classification = "http-error"
 
         if status < 400 and classification == "content":
+            if args.markdown is not None:
+                md_response = await client.send({"cmd": "markdown"})
+                if md_response.get("ok") and isinstance(md_response.get("result"), str):
+                    md_bytes = md_response["result"].encode("utf-8")
+                    if md_bytes and len(md_bytes) <= MAX_ARTIFACT_BYTES:
+                        args.markdown.write_bytes(md_bytes)
             await client.send({"cmd": "eval", "js": PREPARE_DOM_JS})
 
         html_response = await client.send({"cmd": "html"})

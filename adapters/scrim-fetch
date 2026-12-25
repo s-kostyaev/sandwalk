@@ -20,18 +20,36 @@ printf '%s' "$url" | grep -Eq '^https?://' || {
   exit 64
 }
 
+resolve_web_html_filter() {
+  adapter_directory=$(
+    CDPATH='' cd "$(dirname "$0")"
+    pwd
+  )
+  candidate="$adapter_directory/web-html-filter.lua"
+  if [ ! -f "$candidate" ]; then
+    candidate="$adapter_directory/sandwalk-web-html-filter.lua"
+  fi
+  [ -f "$candidate" ] || {
+    printf '%s\n' 'installed web HTML Pandoc filter was not found' >&2
+    exit 66
+  }
+  printf '%s\n' "$candidate"
+}
+
 mkdir -p "$output_directory"
 rendered="$output_directory/rendered-dom.html"
+scrim_markdown="$output_directory/.scrim-markdown.md"
 metadata="$output_directory/scrim-metadata.json"
 document="$output_directory/document.md"
 manifest="$output_directory/manifest.json"
 manifest_temporary="$output_directory/manifest.json.tmp"
-trap 'rm -f "$manifest_temporary"' EXIT HUP INT TERM
-rm -f "$manifest" "$manifest_temporary"
+trap 'rm -f "$manifest_temporary" "$scrim_markdown"' EXIT HUP INT TERM
+rm -f "$manifest" "$manifest_temporary" "$scrim_markdown"
 
 sandwalk-scrim-render \
   --url "$url" \
   --rendered-dom "$rendered" \
+  --markdown "$scrim_markdown" \
   --metadata "$metadata"
 
 classification=$(jq -er '.classification' "$metadata")
@@ -48,12 +66,44 @@ esac
   exit 65
 }
 
-pandoc --from=html --to=gfm-raw_html --wrap=none "$rendered" >"$document"
+visible_text_characters=$(jq '.visible_text_characters // 0' "$metadata")
+web_filter=$(resolve_web_html_filter)
+pandoc --from=html --to=gfm-raw_html --wrap=none \
+  --lua-filter="$web_filter" "$rendered" >"$document"
+
+pandoc_degraded=0
+if [ ! -s "$document" ]; then
+  pandoc_degraded=1
+else
+  doc_bytes=$(wc -c <"$document" | tr -d ' ')
+  compact_doc=$(tr -d '[:space:]' <"$document")
+  if [ "$compact_doc" = '[TABLE]' ]; then
+    pandoc_degraded=1
+  elif [ "$visible_text_characters" -ge 200 ] && [ "$doc_bytes" -lt 25 ]; then
+    pandoc_degraded=1
+  elif [ "$visible_text_characters" -ge 500 ] && [ $((doc_bytes * 10)) -lt "$visible_text_characters" ]; then
+    pandoc_degraded=1
+  fi
+fi
+
+normalization_fallback=
+if [ "$pandoc_degraded" -eq 1 ]; then
+  if [ -s "$scrim_markdown" ] && mq "$scrim_markdown" '.tree' >/dev/null 2>&1; then
+    cp "$scrim_markdown" "$document"
+    profile='scrim-native-markdown-fallback-v1'
+    normalization_fallback='pandoc-degraded-to-scrim-markdown'
+  else
+    printf '%s\n' 'scrim fetch pandoc normalization degraded with no usable markdown fallback' >&2
+    exit 65
+  fi
+fi
+
 [ -s "$document" ] || {
   printf '%s\n' 'scrim fetch produced an empty Markdown document' >&2
   exit 65
 }
 mq "$document" '.tree' >/dev/null
+rm -f "$scrim_markdown"
 
 sha256_file() {
   shasum -a 256 "$1" | awk '{print $1}'
@@ -63,14 +113,14 @@ input_sha256=$(sha256_file "$rendered")
 rendered_sha256=$input_sha256
 document_sha256=$(sha256_file "$document")
 metadata_sha256=$(sha256_file "$metadata")
+filter_sha256=$(sha256_file "$web_filter")
 configuration_sha256=$(
-  printf '%s\n%s\n' "$profile" 'scrim-public-web-v1' |
+  printf '%s\n%s\n%s\n' "$profile" 'scrim-public-web-v1' "$filter_sha256" |
     shasum -a 256 |
     awk '{print $1}'
 )
 final_url=$(jq -er '.final_url' "$metadata")
 redirected=$(jq -r '.redirected // false' "$metadata")
-visible_text_characters=$(jq '.visible_text_characters' "$metadata")
 scrim_version=$(jq -r '.scrim_version' "$metadata")
 wait_profile=$(jq -r '.wait_profile' "$metadata")
 mq_version=$(mq --version | sed -n '1{s/"/\\"/g;p;}')
@@ -84,12 +134,14 @@ jq -n \
   --arg rendered_sha256 "$rendered_sha256" \
   --arg document_sha256 "$document_sha256" \
   --arg metadata_sha256 "$metadata_sha256" \
+  --arg filter_sha256 "$filter_sha256" \
   --arg configuration_sha256 "$configuration_sha256" \
   --arg profile "$profile" \
   --arg scrim_version "$scrim_version" \
   --arg pandoc_version "$pandoc_version" \
   --arg mq_version "$mq_version" \
   --arg wait_profile "$wait_profile" \
+  --arg normalization_fallback "$normalization_fallback" \
   --argjson status "$status" \
   --argjson redirected "$redirected" \
   --argjson visible_text_characters "$visible_text_characters" \
@@ -101,7 +153,8 @@ jq -n \
       implementation_version: $scrim_version,
       extraction_profile: $profile,
       pandoc_version: $pandoc_version,
-      mq_version: $mq_version
+      mq_version: $mq_version,
+      filter_sha256: $filter_sha256
     },
     requested_url: $requested_url,
     final_url: $final_url,
@@ -111,12 +164,12 @@ jq -n \
       redirected: $redirected,
       request_accept: "text/html,application/xhtml+xml,*/*;q=0.8"
     },
-    browser: {
+    browser: ({
       classification: "content",
       visible_text_characters: $visible_text_characters,
       viewport: {width: 1280, height: 800},
       wait_profile: $wait_profile
-    },
+    } + (if $normalization_fallback != "" then {normalization_fallback: $normalization_fallback} else {} end)),
     hashes: {
       input_sha256: $input_sha256,
       rendered_dom_sha256: $rendered_sha256,

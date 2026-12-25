@@ -611,16 +611,24 @@ subresource egress isolation must enforce it at the network/container boundary
 or select `sandwalk-fetch-playwright` explicitly. After navigation and bounded
 scroll, `sandwalk-scrim-render` extracts visible text for classification
 (`content`, `empty`, `javascript-required`, `bot-challenge`, `login-wall`,
-`paywall`, `http-error`, or `network-error`), removes hidden elements
+`paywall`, `http-error`, or `network-error`), optionally captures `scrim`'s
+native Markdown as a degradation fallback, removes hidden elements
 (`display: none`, `content-visibility: hidden`, and `visibility: hidden`
-subtrees with no visible descendants) plus `script`, `noscript`, `style`, and
+subtrees with no visible descendants), decorative `<svg>` icons (without
+`aria-label`, `<title>`, or `<text>`), and `script`, `noscript`, `style`, and
 `template` nodes, absolutizes `href`/`src`/`action` attributes, and serializes
 `rendered-dom.html`. Only `content` can be published; Pandoc converts
-`rendered-dom.html` with raw HTML disabled and `mq` remains the final
-queryability gate. Because `scrim serve` does not expose pre-JS raw response
-bytes or response `Content-Type` headers, the snapshot retains
+`rendered-dom.html` with raw HTML disabled using the bundled
+`sandwalk-web-html-filter.lua` filter, and `mq` remains the final queryability
+gate. If Pandoc output still degrades (for example collapsing to `[TABLE]` or
+losing more than 90% of substantial visible text), `sandwalk-fetch-scrim` falls
+back to `scrim`'s `mq`-validated native Markdown under the
+`scrim-native-markdown-fallback-v1` extraction profile, or fails cleanly if no
+usable fallback exists. Because `scrim serve` does not expose pre-JS raw
+response bytes or response `Content-Type` headers, the snapshot retains
 `rendered-dom.html`, `scrim-metadata.json`, and `document.md` under the
-`scrim-rendered-dom-to-gfm-no-raw-html-v1` extraction profile.
+`scrim-rendered-dom-to-gfm-no-raw-html-v1` extraction profile (or
+`scrim-native-markdown-fallback-v1` on Pandoc degradation).
 
 The Playwright connector executes JavaScript in a fresh, non-persistent Chromium
 context and serializes the rendered DOM after a bounded load-and-settle profile.
@@ -645,8 +653,15 @@ configuration digest under the
 `playwright-rendered-dom-to-gfm-no-raw-html-v1` extraction profile.
 
 A response explicitly labeled `text/markdown` becomes `document.md` directly.
-HTML uses the HTML-to-GitHub-flavored Markdown fallback with pandoc's raw-HTML
-extension disabled. A response with PDF magic bytes, regardless of a generic or
+HTML across `curl-pandoc`, `scrim`, and `playwright` uses the
+HTML-to-GitHub-flavored Markdown path with Pandoc's raw-HTML extension disabled
+and the bundled `sandwalk-web-html-filter.lua` AST filter. That filter replaces
+`<br>` inside simple table cells with spaces so data tables stay GFM pipe
+tables, linearizes nested or multi-block layout tables into ordinary Markdown
+blocks instead of letting `gfm-raw_html` drop them to literal `[TABLE]`, and
+strips decorative `data:image/svg+xml` icons while keeping non-empty alt text.
+Playwright also rejects severely degraded Pandoc conversions instead of
+publishing collapsed `[TABLE]` placeholders. A response with PDF magic bytes, regardless of a generic or
 incorrect content type, is normalized by the same pinned Docling profile as a
 local PDF. A response labeled as PDF without PDF magic is rejected instead of
 being passed to the HTML reader. Other binary formats remain unsupported until

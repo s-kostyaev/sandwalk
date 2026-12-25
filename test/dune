@@ -25,6 +25,7 @@
   ../adapters/scrim-render
   ../adapters/playwright-fetch
   ../adapters/playwright-render
+  ../adapters/web-html-filter.lua
   ../adapters/arxiv-html-filter.lua
   ../adapters/file-fetch
   ../adapters/docling-fetch

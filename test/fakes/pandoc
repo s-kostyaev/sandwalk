@@ -33,8 +33,10 @@ while [ "$#" -gt 0 ]; do
       output_path=${1:-}
       ;;
     --lua-filter=*)
-      arxiv_filter=true
       filter_path=${1#--lua-filter=}
+      case "$filter_path" in
+        *arxiv-html-filter.lua) arxiv_filter=true ;;
+      esac
       ;;
     --include-in-header=*)
       header_path=${1#--include-in-header=}
@@ -83,6 +85,8 @@ Six.
 Seven.
 
 Eight.'
+elif [ "${PANDOC_FAKE_TABLE_DEGRADATION:-}" = 1 ]; then
+  output='[TABLE]'
 elif [ "${PANDOC_FAKE_LARGE_DOCUMENT:-}" = 1 ]; then
   output='# Construction AI overview'
   i=0

@@ -218,6 +218,8 @@ status=0 network failures and private-redirect rejection), and classifies errors
   >         elif cmd == "text":
   >             txt = "Navigation failed: connection refused" if mode == "dead" else ("Substantial article body from scrim serve. " * 8)
   >             resp = {"id": rid, "ok": True, "result": txt, "url": cur_url}
+  >         elif cmd == "markdown":
+  >             resp = {"id": rid, "ok": True, "result": "# Article\n\nBody from scrim markdown.\n", "url": cur_url}
   >         elif cmd == "eval":
   >             resp = {"id": rid, "ok": True, "result": "ok", "url": cur_url}
   >         elif cmd == "html":
@@ -231,9 +233,11 @@ status=0 network failures and private-redirect rejection), and classifies errors
   $ PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
   >   --url "https://93.184.216.34/article" \
   >   --rendered-dom scrim-real.html \
+  >   --markdown scrim-real.md \
   >   --metadata scrim-real.json
   $ jq -r '[.protocol, .classification, .status, .scrim_version] | @tsv' scrim-real.json
   sandwalk.scrim-render.v1	content	200	scrim 0.1.fake
+  $ grep -q 'Body from scrim markdown.' scrim-real.md
 
   $ PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
   >   --url "http://127.0.0.1/internal" \
