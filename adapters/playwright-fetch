@@ -27,7 +27,13 @@ metadata="$output_directory/browser-metadata.json"
 document="$output_directory/document.md"
 manifest="$output_directory/manifest.json"
 manifest_temporary="$output_directory/manifest.json.tmp"
-trap 'rm -f "$manifest_temporary"' EXIT HUP INT TERM
+cleanup() {
+  rm -f "$manifest_temporary"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 rm -f "$manifest" "$manifest_temporary"
 
 sandwalk-playwright-render \
@@ -49,11 +55,53 @@ esac
   exit 65
 }
 
-pandoc --from=html --to=gfm-raw_html --wrap=none "$rendered" >"$document"
+resolve_web_html_filter() {
+  adapter_directory=$(
+    CDPATH='' cd "$(dirname "$0")"
+    pwd
+  )
+  candidate="$adapter_directory/web-html-filter.lua"
+  if [ ! -f "$candidate" ]; then
+    candidate="$adapter_directory/sandwalk-web-html-filter.lua"
+  fi
+  [ -f "$candidate" ] || {
+    printf '%s\n' 'installed web HTML Pandoc filter was not found' >&2
+    exit 66
+  }
+  printf '%s\n' "$candidate"
+}
+
+is_degraded_markdown() {
+  md_file=$1
+  visible_chars=$2
+  [ -s "$md_file" ] || return 0
+  grep -q '[^[:space:]]' "$md_file" || return 0
+  md_bytes=$(wc -c <"$md_file" | tr -d ' ')
+  if [ "$md_bytes" -le 64 ]; then
+    compact=$(head -c 64 "$md_file" | tr -d '[:space:]')
+    [ "$compact" != '[TABLE]' ] || return 0
+  fi
+  if [ "$visible_chars" -ge 200 ] && [ "$md_bytes" -lt 25 ]; then
+    return 0
+  fi
+  if [ "$visible_chars" -ge 500 ] && [ $((md_bytes * 10)) -lt "$visible_chars" ]; then
+    return 0
+  fi
+  return 1
+}
+
+web_filter=$(resolve_web_html_filter)
+visible_text_characters=$(jq '.visible_text_characters // 0' "$metadata")
+pandoc --from=html --to=gfm-raw_html --wrap=none \
+  --lua-filter="$web_filter" "$rendered" >"$document"
 [ -s "$document" ] || {
   printf '%s\n' 'browser fetch produced an empty Markdown document' >&2
   exit 65
 }
+if is_degraded_markdown "$document" "$visible_text_characters"; then
+  printf '%s\n' 'browser fetch pandoc normalization degraded' >&2
+  exit 65
+fi
 mq "$document" '.tree' >/dev/null
 
 sha256_file() {
@@ -66,15 +114,15 @@ input_sha256=$(sha256_file "$output_directory/$input_artifact")
 rendered_sha256=$(sha256_file "$rendered")
 document_sha256=$(sha256_file "$document")
 metadata_sha256=$(sha256_file "$metadata")
+filter_sha256=$(sha256_file "$web_filter")
 configuration_sha256=$(
-  printf '%s\n%s\n' "$profile" 'public-ephemeral-no-downloads-v1' |
+  printf '%s\n%s\n%s\n' "$profile" 'public-ephemeral-no-downloads-v1' "$filter_sha256" |
     shasum -a 256 |
     awk '{print $1}'
 )
 final_url=$(jq -er '.final_url' "$metadata")
 content_type=$(jq -r '.content_type' "$metadata")
 redirect_count=$(jq '.redirect_chain | length' "$metadata")
-visible_text_characters=$(jq '.visible_text_characters' "$metadata")
 request_count=$(jq '.request_count' "$metadata")
 playwright_version=$(jq -r '.playwright_version' "$metadata")
 chromium_version=$(jq -r '.chromium_version' "$metadata")
@@ -92,6 +140,7 @@ jq -n \
   --arg rendered_sha256 "$rendered_sha256" \
   --arg document_sha256 "$document_sha256" \
   --arg metadata_sha256 "$metadata_sha256" \
+  --arg filter_sha256 "$filter_sha256" \
   --arg configuration_sha256 "$configuration_sha256" \
   --arg profile "$profile" \
   --arg playwright_version "$playwright_version" \
@@ -112,7 +161,8 @@ jq -n \
       chromium_version: $chromium_version,
       extraction_profile: $profile,
       pandoc_version: $pandoc_version,
-      mq_version: $mq_version
+      mq_version: $mq_version,
+      filter_sha256: $filter_sha256
     },
     requested_url: $requested_url,
     final_url: $final_url,

@@ -419,11 +419,26 @@ else
     case "$normalized_content_type" in
       text/markdown|text/markdown\;*)
         extraction_profile='server-markdown-direct-v1'
+        web_filter_sha256=
         cp "$original" "$document"
         ;;
       text/html|text/html\;*|application/xhtml+xml|application/xhtml+xml\;*)
         extraction_profile='html-to-gfm-no-raw-html-v1'
-        pandoc --from=html --to=gfm-raw_html --wrap=none "$original" >"$document"
+        adapter_directory=$(
+          CDPATH='' cd "$(dirname "$0")"
+          pwd
+        )
+        web_filter="$adapter_directory/web-html-filter.lua"
+        if [ ! -f "$web_filter" ]; then
+          web_filter="$adapter_directory/sandwalk-web-html-filter.lua"
+        fi
+        [ -f "$web_filter" ] || {
+          printf '%s\n' 'installed web HTML Pandoc filter was not found' >&2
+          exit 66
+        }
+        web_filter_sha256=$(sha256_file "$web_filter")
+        pandoc --from=html --to=gfm-raw_html --wrap=none \
+          --lua-filter="$web_filter" "$original" >"$document"
         ;;
       application/pdf|application/pdf\;*)
         printf '%s\n' 'PDF response did not contain a PDF document' >&2
@@ -513,10 +528,11 @@ else
       }' >"$manifest_temporary"
   else
     configuration_sha256=$(
-      printf '%s\n%s\n%s\n' \
+      printf '%s\n%s\n%s\n%s\n' \
         "$lynx_user_agent" \
         "$web_accept_header" \
-        "$negotiation_profile" |
+        "$negotiation_profile" \
+        "$web_filter_sha256" |
         shasum -a 256 |
         awk '{print $1}'
     )
@@ -528,6 +544,7 @@ else
       --arg final_url "$final_url" \
       --arg input_sha256 "$input_sha256" \
       --arg markdown_sha256 "$markdown_sha256" \
+      --arg filter_sha256 "$web_filter_sha256" \
       --arg configuration_sha256 "$configuration_sha256" \
       --arg extraction_profile "$extraction_profile" \
       --arg curl_version "$curl_version" \
@@ -538,14 +555,14 @@ else
       --argjson redirects "$redirects" \
       '{
         protocol: $protocol,
-        adapter: {
+        adapter: ({
           name: $adapter,
           protocol_version: 1,
           extraction_profile: $extraction_profile,
           curl_version: $curl_version,
           pandoc_version: $pandoc_version,
           mq_version: $mq_version
-        },
+        } + (if $filter_sha256 != "" then {filter_sha256: $filter_sha256} else {} end)),
         requested_url: $requested_url,
         final_url: $final_url,
         document_media_type: "text/markdown",

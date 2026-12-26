@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""Render one public web page in a bounded, ephemeral scrim session."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ipaddress
+import json
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import getproxies_environment, proxy_bypass_environment
+
+
+PROFILE = "scrim-public-web-v1"
+WAIT_PROFILE = "scrim-settle-scroll-v1"
+PROCESS_TIMEOUT_SECONDS = 60
+MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
+MAX_RESPONSE_LINE_BYTES = MAX_ARTIFACT_BYTES * 2
+MAX_STDERR_BYTES = 4 * 1024
+
+CHALLENGE = re.compile(
+    r"captcha|verify (?:that )?you are (?:a )?human|automated process|"
+    r"unusual traffic|access denied|request (?:was )?blocked|security challenge|"
+    r"checking your browser|just a moment",
+    re.IGNORECASE,
+)
+JS_REQUIRED = re.compile(
+    r"enable javascript|javascript (?:is )?(?:required|disabled)|turn on javascript",
+    re.IGNORECASE,
+)
+LOGIN = re.compile(
+    r"sign in to continue|log in to continue|authentication required",
+    re.IGNORECASE,
+)
+PAYWALL = re.compile(
+    r"subscribe to (?:continue|read)|subscription required|purchase this article|"
+    r"institutional access|access through your institution",
+    re.IGNORECASE,
+)
+
+NON_PUBLIC_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".home.arpa",
+    ".localdomain",
+)
+
+PREPARE_DOM_JS = """(() => {
+  const keep = new Set([
+    "html", "head", "body", "title", "meta", "base", "link", "style"
+  ]);
+  const useScrim = typeof __scrim === "object" && __scrim &&
+    typeof __scrim.styleTree === "function" &&
+    typeof __scrim.computed === "function";
+  if (useScrim || typeof getComputedStyle === "function") {
+    if (useScrim) __scrim.styleTree();
+    const all = Array.from(document.querySelectorAll("*"));
+    const displayHidden = [];
+    const visHidden = [];
+    const hasVisibleDescendant = new Set();
+    for (let i = all.length - 1; i >= 0; i--) {
+      const el = all[i];
+      const tag = el.tagName ? el.tagName.toLowerCase() : "";
+      if (keep.has(tag)) continue;
+      let st;
+      try { st = useScrim ? __scrim.computed(el) : getComputedStyle(el); }
+      catch (_) { continue; }
+      if (!st) continue;
+      if (st.display === "none" || st.contentVisibility === "hidden" || st.cv === "hidden") {
+        displayHidden.push(el);
+        continue;
+      }
+      const vis = st.visibility;
+      if (vis === "hidden" || vis === "collapse") {
+        if (!hasVisibleDescendant.has(el)) {
+          visHidden.push(el);
+        }
+      } else if (el.parentElement) {
+        hasVisibleDescendant.add(el.parentElement);
+      }
+      if (hasVisibleDescendant.has(el) && el.parentElement) {
+        hasVisibleDescendant.add(el.parentElement);
+      }
+    }
+    for (const el of displayHidden) {
+      if (el.isConnected) el.remove();
+    }
+    for (const el of visHidden) {
+      if (el.isConnected) el.remove();
+    }
+  }
+  for (const el of Array.from(document.querySelectorAll("script, noscript, style, template"))) {
+    if (el.isConnected) el.remove();
+  }
+  for (const svg of Array.from(document.querySelectorAll("svg"))) {
+    if (!svg.isConnected) continue;
+    if (svg.getAttribute("aria-hidden") === "true") {
+      svg.remove();
+      continue;
+    }
+    const label = (svg.getAttribute("aria-label") || "").trim();
+    const titleEl = svg.querySelector("title");
+    const titleText = titleEl && titleEl.textContent ? titleEl.textContent.trim() : "";
+    let hasText = false;
+    for (const t of Array.from(svg.querySelectorAll("text"))) {
+      if (t.textContent && t.textContent.trim()) {
+        hasText = true;
+        break;
+      }
+    }
+    if (!label && !titleText && !hasText) {
+      svg.remove();
+    }
+  }
+  const base = document.baseURI;
+  for (const attribute of ["href", "src", "action"]) {
+    for (const el of Array.from(document.querySelectorAll("[" + attribute + "]"))) {
+      const tag = el.tagName ? el.tagName.toLowerCase() : "";
+      if (tag === "link" || tag === "script" || tag === "iframe") continue;
+      const value = el.getAttribute(attribute);
+      if (!value || value.startsWith("#") || /^https?:\\/\\//i.test(value)) continue;
+      try { el.setAttribute(attribute, new URL(value, base).href); }
+      catch (_) { /* Preserve malformed source values verbatim. */ }
+    }
+  }
+  return "ok";
+})()"""
+
+
+def arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", action="store_true")
+    parser.add_argument("--url")
+    parser.add_argument("--rendered-dom", type=Path)
+    parser.add_argument("--markdown", type=Path)
+    parser.add_argument("--metadata", type=Path)
+    args = parser.parse_args()
+    if args.version:
+        return args
+    missing = [
+        name
+        for name in ("url", "rendered_dom", "metadata")
+        if getattr(args, name) is None
+    ]
+    if missing:
+        parser.error("missing required arguments: " + ", ".join(missing))
+    return args
+
+
+def public_ip(address: str) -> bool:
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped
+    return parsed.is_global
+
+
+def literal_ip(host: str) -> str | None:
+    stripped = host.strip("[]")
+    try:
+        return str(ipaddress.ip_address(stripped))
+    except ValueError:
+        pass
+    try:
+        return str(ipaddress.IPv4Address(socket.inet_aton(stripped)))
+    except OSError:
+        return None
+
+
+def proxy_for_host(scheme: str, host: str) -> str | None:
+    proxies = getproxies_environment()
+    proxy = proxies.get(scheme)
+    if not proxy:
+        return None
+    if proxy_bypass_environment(host, proxies):
+        return None
+    proxy_scheme = urlparse(proxy).scheme.casefold()
+    if proxy_scheme not in {"http", "https", "socks5", "socks5h"}:
+        return None
+    return proxy
+
+
+async def host_is_public(
+    host: str,
+    cache: dict[tuple[str, str], bool],
+    *,
+    scheme: str,
+) -> bool:
+    normalized = host.rstrip(".").casefold()
+    key = (scheme, normalized)
+    if key in cache:
+        return cache[key]
+    if (
+        not normalized
+        or normalized == "localhost"
+        or normalized.endswith(NON_PUBLIC_SUFFIXES)
+    ):
+        cache[key] = False
+        return False
+    ip_text = literal_ip(normalized)
+    if ip_text is not None:
+        result = public_ip(ip_text)
+    elif "." not in normalized:
+        result = False
+    else:
+        try:
+            records = await asyncio.to_thread(
+                socket.getaddrinfo, normalized, None, type=socket.SOCK_STREAM
+            )
+        except OSError:
+            result = proxy_for_host(scheme, normalized) is not None
+        else:
+            addresses = {record[4][0] for record in records}
+            result = bool(addresses) and all(public_ip(address) for address in addresses)
+    cache[key] = result
+    return result
+
+
+def classify(text: str) -> str:
+    compact = " ".join(text.split())
+    if len(compact) < 4_000 and CHALLENGE.search(compact):
+        return "bot-challenge"
+    if len(compact) < 3_000 and LOGIN.search(compact):
+        return "login-wall"
+    if len(compact) < 5_000 and PAYWALL.search(compact):
+        return "paywall"
+    if len(compact) < 4_000 and JS_REQUIRED.search(compact):
+        return "javascript-required"
+    if len(compact) < 200:
+        return "empty"
+    return "content"
+
+
+def find_scrim() -> str:
+    executable = shutil.which("scrim")
+    if executable is None:
+        raise FileNotFoundError(
+            "scrim is unavailable; install it with `brew install strelov1/scrim/scrim` "
+            "or build from https://github.com/strelov1/scrim"
+        )
+    return executable
+
+
+def read_scrim_version(scrim_bin: str) -> str:
+    completed = subprocess.run(
+        [scrim_bin, "--version"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        raise RuntimeError(f"scrim --version failed: {detail or completed.returncode}")
+    first_line = completed.stdout.strip().splitlines()
+    return first_line[0] if first_line else "scrim"
+
+
+async def drain_stderr(
+    stream: asyncio.StreamReader | None,
+    captured: bytearray,
+) -> None:
+    if stream is None:
+        return
+    while True:
+        chunk = await stream.read(4_096)
+        if not chunk:
+            break
+        remaining = MAX_STDERR_BYTES - len(captured)
+        if remaining > 0:
+            captured.extend(chunk[:remaining])
+
+
+def safe_kill(process: asyncio.subprocess.Process) -> None:
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
+
+
+class ScrimClient:
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        stderr_buffer: bytearray,
+    ) -> None:
+        self._process = process
+        self._stderr_buffer = stderr_buffer
+        self._buffer = bytearray()
+        self._next_id = 0
+
+    async def send(self, command: dict[str, object]) -> dict[str, object]:
+        self._next_id += 1
+        request_id = self._next_id
+        payload = {"id": request_id, **command}
+        assert self._process.stdin is not None
+        self._process.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        await self._process.stdin.drain()
+        raw_line = await self._read_line()
+        try:
+            response = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise RuntimeError("scrim returned invalid JSON output") from error
+        if not isinstance(response, dict) or response.get("id") != request_id:
+            raise RuntimeError("scrim returned an unexpected response envelope")
+        return response
+
+    async def quit(self) -> None:
+        if self._process.stdin is not None and not self._process.stdin.is_closing():
+            try:
+                self._process.stdin.write(b'{"cmd":"quit"}\n')
+                await self._process.stdin.drain()
+                self._process.stdin.close()
+            except OSError:
+                pass
+
+    async def _read_line(self) -> bytes:
+        assert self._process.stdout is not None
+        while True:
+            newline = self._buffer.find(b"\n")
+            if newline != -1:
+                if newline > MAX_RESPONSE_LINE_BYTES:
+                    raise RuntimeError("scrim response exceeds the bounded size limit")
+                line = bytes(self._buffer[:newline])
+                del self._buffer[: newline + 1]
+                return line
+            if len(self._buffer) > MAX_RESPONSE_LINE_BYTES:
+                raise RuntimeError("scrim response exceeds the bounded size limit")
+            chunk = await self._process.stdout.read(65_536)
+            if not chunk:
+                if self._buffer:
+                    if len(self._buffer) > MAX_RESPONSE_LINE_BYTES:
+                        raise RuntimeError("scrim response exceeds the bounded size limit")
+                    line = bytes(self._buffer)
+                    self._buffer.clear()
+                    return line
+                stderr_text = self._stderr_buffer.decode("utf-8", errors="replace").strip()
+                detail = f": {stderr_text}" if stderr_text else ""
+                raise RuntimeError(f"scrim process exited unexpectedly{detail}")
+            self._buffer.extend(chunk)
+
+
+async def validate_public_url(
+    url: str,
+    host_cache: dict[tuple[str, str], bool],
+    *,
+    error_context: str,
+) -> None:
+    parsed = urlparse(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError(f"{error_context} must use public HTTP or HTTPS")
+    if not await host_is_public(parsed.hostname, host_cache, scheme=parsed.scheme):
+        raise ValueError(f"{error_context} does not resolve to a public address")
+
+
+async def render(args: argparse.Namespace) -> None:
+    host_cache: dict[tuple[str, str], bool] = {}
+    await validate_public_url(args.url, host_cache, error_context="scrim fetch URL")
+
+    scrim_bin = find_scrim()
+    scrim_version = await asyncio.to_thread(read_scrim_version, scrim_bin)
+
+    process = await asyncio.create_subprocess_exec(
+        scrim_bin,
+        "serve",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stderr_buffer = bytearray()
+    stderr_task = asyncio.create_task(drain_stderr(process.stderr, stderr_buffer))
+    client = ScrimClient(process, stderr_buffer)
+    try:
+        goto_response = await client.send({"cmd": "goto", "url": args.url})
+        if not goto_response.get("ok"):
+            detail = goto_response.get("error") or "unknown navigation error"
+            raise RuntimeError(f"scrim navigation failed: {detail}")
+
+        result_payload = goto_response.get("result")
+        status = (
+            result_payload.get("status")
+            if isinstance(result_payload, dict)
+            else None
+        )
+        if isinstance(status, bool) or not isinstance(status, int):
+            raise RuntimeError("scrim navigation returned no HTTP status")
+
+        final_url = goto_response.get("url")
+        if not isinstance(final_url, str) or not final_url:
+            raise RuntimeError("scrim navigation returned no final URL")
+
+        if final_url != args.url and final_url != "about:blank":
+            await validate_public_url(
+                final_url,
+                host_cache,
+                error_context="scrim final URL",
+            )
+
+        if status == 0:
+            text_response = await client.send({"cmd": "text"})
+            detail = (
+                text_response.get("result")
+                if text_response.get("ok") and isinstance(text_response.get("result"), str)
+                else ""
+            )
+            detail = " ".join(detail.split())[:300]
+            raise RuntimeError(detail or "scrim navigation failed with network error")
+
+        await validate_public_url(
+            final_url,
+            host_cache,
+            error_context="scrim final URL",
+        )
+
+        if status < 400:
+            await client.send({"cmd": "scroll"})
+
+        text_response = await client.send({"cmd": "text"})
+        if not text_response.get("ok") or not isinstance(text_response.get("result"), str):
+            detail = text_response.get("error") or "unable to read visible text"
+            raise RuntimeError(f"scrim text extraction failed: {detail}")
+        visible = text_response["result"]
+
+        classification = classify(visible)
+        if status == 401:
+            classification = "login-wall"
+        elif status == 402:
+            classification = "paywall"
+        elif status in {403, 429}:
+            classification = "bot-challenge"
+        elif status >= 400:
+            classification = "http-error"
+
+        if status < 400 and classification == "content":
+            if args.markdown is not None:
+                md_response = await client.send({"cmd": "markdown"})
+                if md_response.get("ok") and isinstance(md_response.get("result"), str):
+                    md_bytes = md_response["result"].encode("utf-8")
+                    if md_bytes and len(md_bytes) <= MAX_ARTIFACT_BYTES:
+                        args.markdown.write_bytes(md_bytes)
+            eval_response = await client.send({"cmd": "eval", "js": PREPARE_DOM_JS})
+            if not eval_response.get("ok") or eval_response.get("result") != "ok":
+                detail = eval_response.get("error") or eval_response.get("result") or "unknown eval error"
+                raise RuntimeError(f"scrim DOM preparation failed: {detail}")
+
+        html_response = await client.send({"cmd": "html"})
+        if not html_response.get("ok") or not isinstance(html_response.get("result"), str):
+            detail = html_response.get("error") or "unable to serialize DOM"
+            raise RuntimeError(f"scrim HTML serialization failed: {detail}")
+
+        rendered = html_response["result"].encode("utf-8")
+        if not rendered or len(rendered) > MAX_ARTIFACT_BYTES:
+            raise RuntimeError("rendered DOM is empty or exceeds the 20 MiB bound")
+        args.rendered_dom.write_bytes(rendered)
+
+        metadata = {
+            "protocol": "sandwalk.scrim-render.v1",
+            "profile": PROFILE,
+            "requested_url": args.url,
+            "final_url": final_url,
+            "status": status,
+            "redirected": final_url != args.url,
+            "visible_text_characters": len(" ".join(visible.split())),
+            "classification": classification,
+            "scrim_version": scrim_version,
+            "viewport": {"width": 1280, "height": 800},
+            "wait_profile": WAIT_PROFILE,
+        }
+        args.metadata.write_text(
+            json.dumps(metadata, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        await client.quit()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=2)
+        except asyncio.TimeoutError:
+            safe_kill(process)
+            await process.wait()
+    finally:
+        if process.returncode is None:
+            safe_kill(process)
+            await process.wait()
+        stderr_task.cancel()
+        try:
+            await stderr_task
+        except asyncio.CancelledError:
+            pass
+
+
+async def bounded_render(args: argparse.Namespace) -> None:
+    await asyncio.wait_for(render(args), timeout=PROCESS_TIMEOUT_SECONDS)
+
+
+def format_error(error: Exception) -> str:
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return f"scrim render timed out after {PROCESS_TIMEOUT_SECONDS}s"
+    message = str(error).strip()
+    return message or type(error).__name__
+
+
+def exit_code_for_error(error: Exception) -> int:
+    if isinstance(error, ValueError):
+        return 64
+    message = format_error(error)
+    if (
+        isinstance(error, (PermissionError, FileNotFoundError))
+        or "scrim is unavailable" in message
+        or "Operation not permitted" in message
+    ):
+        return 69
+    return 65
+
+
+def main() -> None:
+    args = arguments()
+    if args.version:
+        try:
+            print(read_scrim_version(find_scrim()))
+            return
+        except Exception as error:
+            print(format_error(error), file=sys.stderr)
+            raise SystemExit(exit_code_for_error(error)) from error
+    try:
+        asyncio.run(bounded_render(args))
+    except Exception as error:
+        print(format_error(error), file=sys.stderr)
+        raise SystemExit(exit_code_for_error(error)) from error
+
+
+if __name__ == "__main__":
+    main()

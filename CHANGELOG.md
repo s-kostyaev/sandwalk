@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-26
+
+### Lightweight `scrim` JS fallback and web HTML normalization
+
+- Add `sandwalk-scrim-render` and `sandwalk-fetch-scrim` driving an ephemeral
+  `scrim serve` JSONL session with public HTTP(S) initial and final URL
+  validation, bounded 60s timeout and 20 MiB DOM limit, concurrent `stderr`
+  draining, hidden-element (`display: none`, `content-visibility: hidden`, and
+  pure-hidden `visibility: hidden`), decorative `<svg>`, and
+  `script`/`noscript`/`style`/`template` stripping, link absolutization, and
+  optional native Markdown capture.
+- Update `sandwalk-fetch-web` (used automatically by both `sandwalk fetch` and
+  `swq fetch`) to a bounded 3-tier dispatcher (`curl-pandoc → scrim →
+  playwright`), escalating to Playwright only when `scrim` is unavailable or
+  fails on a recoverable browser condition, never escalating on PDFs, contract
+  rejections, or `login-wall`/`paywall` classifications, and preserving target
+  vs environment error-domain classification symmetrically.
+- Fix a POSIX shell exit-code bug in `adapters/web-fetch` where `if ! ...`
+  reset `$?` to `0` before capturing Playwright's exit status, and add clean
+  `EXIT`/signal cleanup traps across web fetch adapters.
+- Add the shared Pandoc Lua filter `sandwalk-web-html-filter.lua` across
+  `curl-pandoc-fetch`, `scrim-fetch`, and `playwright-fetch` so `gfm-raw_html`
+  keeps `<br>` cells in simple GFM pipe tables, linearizes nested/multi-block
+  layout tables instead of collapsing them into `[TABLE]`, strips decorative
+  `data:image/svg+xml` base64 blobs while preserving non-empty alt text, and
+  records `filter_sha256` in snapshot provenance.
+- Add Pandoc degradation guards in `scrim-fetch` (falling back to
+  `mq`-validated `scrim` native Markdown under
+  `scrim-native-markdown-fallback-v1` or failing cleanly) and
+  `playwright-fetch`.
+- Synchronize `DESIGN.md`, `README.md`, `sandwalk explain FETCH_ADAPTER_FAILED`,
+  and the bundled `deep-research` and `swq` skills, and expand cram regression
+  coverage across `test/adapters.t`, `test/fetch.t`, `test/swq.t`,
+  `test/audit-hardening.t`, and `test/guidance.t`.
+
 ## 0.8.0 — 2026-12-19
 
 ### Stateless search and fetch CLI (`swq`)

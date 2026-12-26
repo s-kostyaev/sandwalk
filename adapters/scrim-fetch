@@ -1,0 +1,204 @@
+#!/bin/sh
+set -eu
+
+profile='scrim-rendered-dom-to-gfm-no-raw-html-v1'
+request=$(cat)
+protocol=$(printf '%s' "$request" | jq -er '.protocol')
+url=$(printf '%s' "$request" | jq -er '.url')
+output_directory=$(printf '%s' "$request" | jq -er '.output_directory')
+
+[ "$protocol" = "sandwalk.fetch.v1" ] || {
+  printf '%s\n' 'unsupported fetch protocol' >&2
+  exit 64
+}
+printf '%s' "$url" | grep -Eq '^https?://' || {
+  printf '%s\n' 'scrim fetch URL must use HTTP or HTTPS' >&2
+  exit 64
+}
+[ -n "$output_directory" ] || {
+  printf '%s\n' 'fetch output directory must not be empty' >&2
+  exit 64
+}
+
+resolve_web_html_filter() {
+  adapter_directory=$(
+    CDPATH='' cd "$(dirname "$0")"
+    pwd
+  )
+  candidate="$adapter_directory/web-html-filter.lua"
+  if [ ! -f "$candidate" ]; then
+    candidate="$adapter_directory/sandwalk-web-html-filter.lua"
+  fi
+  [ -f "$candidate" ] || {
+    printf '%s\n' 'installed web HTML Pandoc filter was not found' >&2
+    exit 66
+  }
+  printf '%s\n' "$candidate"
+}
+
+is_degraded_markdown() {
+  md_file=$1
+  visible_chars=$2
+  [ -s "$md_file" ] || return 0
+  grep -q '[^[:space:]]' "$md_file" || return 0
+  md_bytes=$(wc -c <"$md_file" | tr -d ' ')
+  if [ "$md_bytes" -le 64 ]; then
+    compact=$(head -c 64 "$md_file" | tr -d '[:space:]')
+    [ "$compact" != '[TABLE]' ] || return 0
+  fi
+  if [ "$visible_chars" -ge 200 ] && [ "$md_bytes" -lt 25 ]; then
+    return 0
+  fi
+  if [ "$visible_chars" -ge 500 ] && [ $((md_bytes * 10)) -lt "$visible_chars" ]; then
+    return 0
+  fi
+  return 1
+}
+
+mkdir -p "$output_directory"
+rendered="$output_directory/rendered-dom.html"
+scrim_markdown="$output_directory/.scrim-markdown.md"
+metadata="$output_directory/scrim-metadata.json"
+document="$output_directory/document.md"
+manifest="$output_directory/manifest.json"
+manifest_temporary="$output_directory/manifest.json.tmp"
+
+cleanup() {
+  rm -f "$manifest_temporary" "$scrim_markdown"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+rm -f "$manifest" "$manifest_temporary" "$scrim_markdown"
+
+sandwalk-scrim-render \
+  --url "$url" \
+  --rendered-dom "$rendered" \
+  --markdown "$scrim_markdown" \
+  --metadata "$metadata"
+
+classification=$(jq -er '.classification' "$metadata")
+status=$(jq -er '.status' "$metadata")
+case "$status" in
+  0) classification=network-error ;;
+  401) classification=login-wall ;;
+  402) classification=paywall ;;
+  403|429) classification=bot-challenge ;;
+  4??|5??) classification=http-error ;;
+esac
+[ "$classification" = content ] || {
+  printf 'scrim result classified as %s\n' "$classification" >&2
+  exit 65
+}
+
+visible_text_characters=$(jq '.visible_text_characters // 0' "$metadata")
+web_filter=$(resolve_web_html_filter)
+pandoc --from=html --to=gfm-raw_html --wrap=none \
+  --lua-filter="$web_filter" "$rendered" >"$document"
+
+normalization_fallback=
+if is_degraded_markdown "$document" "$visible_text_characters"; then
+  if [ -f "$scrim_markdown" ] &&
+     ! is_degraded_markdown "$scrim_markdown" "$visible_text_characters" &&
+     mq "$scrim_markdown" '.tree' >/dev/null 2>&1; then
+    cp "$scrim_markdown" "$document"
+    profile='scrim-native-markdown-fallback-v1'
+    normalization_fallback='pandoc-degraded-to-scrim-markdown'
+  else
+    printf '%s\n' 'scrim fetch pandoc normalization degraded with no usable markdown fallback' >&2
+    exit 65
+  fi
+fi
+
+[ -s "$document" ] || {
+  printf '%s\n' 'scrim fetch produced an empty Markdown document' >&2
+  exit 65
+}
+mq "$document" '.tree' >/dev/null
+rm -f "$scrim_markdown"
+
+sha256_file() {
+  shasum -a 256 "$1" | awk '{print $1}'
+}
+
+input_sha256=$(sha256_file "$rendered")
+rendered_sha256=$input_sha256
+document_sha256=$(sha256_file "$document")
+metadata_sha256=$(sha256_file "$metadata")
+filter_sha256=$(sha256_file "$web_filter")
+configuration_sha256=$(
+  printf '%s\n%s\n%s\n' "$profile" 'scrim-public-web-v1' "$filter_sha256" |
+    shasum -a 256 |
+    awk '{print $1}'
+)
+final_url=$(jq -er '.final_url' "$metadata")
+redirected=$(jq -r '.redirected // false' "$metadata")
+scrim_version=$(jq -r '.scrim_version' "$metadata")
+wait_profile=$(jq -r '.wait_profile' "$metadata")
+mq_version=$(mq --version | sed -n '1{s/"/\\"/g;p;}')
+pandoc_version=$(pandoc --version | sed -n '1{s/"/\\"/g;p;}')
+
+jq -n \
+  --arg protocol "sandwalk.fetch-manifest.v1" \
+  --arg requested_url "$url" \
+  --arg final_url "$final_url" \
+  --arg input_sha256 "$input_sha256" \
+  --arg rendered_sha256 "$rendered_sha256" \
+  --arg document_sha256 "$document_sha256" \
+  --arg metadata_sha256 "$metadata_sha256" \
+  --arg filter_sha256 "$filter_sha256" \
+  --arg configuration_sha256 "$configuration_sha256" \
+  --arg profile "$profile" \
+  --arg scrim_version "$scrim_version" \
+  --arg pandoc_version "$pandoc_version" \
+  --arg mq_version "$mq_version" \
+  --arg wait_profile "$wait_profile" \
+  --arg normalization_fallback "$normalization_fallback" \
+  --argjson status "$status" \
+  --argjson redirected "$redirected" \
+  --argjson visible_text_characters "$visible_text_characters" \
+  '{
+    protocol: $protocol,
+    adapter: {
+      name: "scrim",
+      protocol_version: 1,
+      implementation_version: $scrim_version,
+      extraction_profile: $profile,
+      pandoc_version: $pandoc_version,
+      mq_version: $mq_version,
+      filter_sha256: $filter_sha256
+    },
+    requested_url: $requested_url,
+    final_url: $final_url,
+    document_media_type: "text/markdown",
+    http: {
+      status: $status,
+      redirected: $redirected,
+      request_accept: "text/html,application/xhtml+xml,*/*;q=0.8"
+    },
+    browser: ({
+      classification: "content",
+      visible_text_characters: $visible_text_characters,
+      viewport: {width: 1280, height: 800},
+      wait_profile: $wait_profile
+    } + (if $normalization_fallback != "" then {normalization_fallback: $normalization_fallback} else {} end)),
+    hashes: {
+      input_sha256: $input_sha256,
+      rendered_dom_sha256: $rendered_sha256,
+      normalized_document_sha256: $document_sha256,
+      browser_metadata_sha256: $metadata_sha256,
+      sanitized_configuration_sha256: $configuration_sha256
+    },
+    artifacts: {
+      document: "document.md",
+      rendered_dom: "rendered-dom.html",
+      browser_metadata: "scrim-metadata.json",
+      input: "rendered-dom.html"
+    },
+    queryability_check: {tool: "mq", query: ".tree", ok: true}
+  }' >"$manifest_temporary"
+
+mv "$manifest_temporary" "$manifest"
+jq -nc --arg protocol "sandwalk.fetch-result.v1" --arg manifest "$manifest" \
+  '{protocol: $protocol, manifest: $manifest}'

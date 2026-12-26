@@ -60,7 +60,7 @@ Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
 - `file://...` → `sandwalk-fetch-file`
 - YouTube URLs → `sandwalk-fetch-youtube`
 - `http://` / `https://` → `sandwalk-fetch-web` (curl/pandoc with bounded
-  Playwright fallback and Docling for PDFs)
+  `scrim` and Playwright JS fallbacks and Docling for PDFs)
 
 When `--out-dir` is omitted, artifacts are written to a fresh directory under
 `SWQ_CACHE_DIR`, `XDG_CACHE_HOME/swq`, or the platform cache directory

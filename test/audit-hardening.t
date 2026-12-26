@@ -186,6 +186,126 @@ restart-search scope parity.
   > PY
   playwright_checks_ok
 
+6b. Scrim renderer validates public URLs, handles scrim serve JSONL (including
+status=0 network failures and private-redirect rejection), and classifies errors.
+
+  $ mkdir -p fake-scrim-bin
+  $ cat > fake-scrim-bin/scrim <<'EOF'
+  > #!/usr/bin/env python3
+  > import json, os, sys
+  > if len(sys.argv) > 1 and sys.argv[1] == "--version":
+  >     print("scrim 0.1.fake")
+  >     sys.exit(0)
+  > if len(sys.argv) > 1 and sys.argv[1] == "serve":
+  >     mode = os.environ.get("FAKE_SCRIM_MODE", "ok")
+  >     cur_url = "https://93.184.216.34/article"
+  >     for line in sys.stdin:
+  >         req = json.loads(line)
+  >         cmd = req.get("cmd")
+  >         rid = req.get("id")
+  >         if cmd == "quit":
+  >             break
+  >         elif cmd == "goto":
+  >             if mode == "bad-json":
+  >                 print("not-json", flush=True)
+  >                 continue
+  >             if mode == "dead":
+  >                 resp = {"id": rid, "ok": True, "result": {"status": 0}, "url": req["url"]}
+  >             elif mode == "private-dead":
+  >                 resp = {"id": rid, "ok": True, "result": {"status": 0}, "url": "http://127.0.0.1:9999/secret"}
+  >             elif mode == "private-redirect":
+  >                 resp = {"id": rid, "ok": True, "result": {"status": 200}, "url": "http://127.0.0.1/secret"}
+  >             else:
+  >                 cur_url = req["url"]
+  >                 resp = {"id": rid, "ok": True, "result": {"status": 200}, "url": cur_url}
+  >         elif cmd == "scroll":
+  >             resp = {"id": rid, "ok": True, "result": "", "url": cur_url}
+  >         elif cmd == "text":
+  >             txt = "Navigation failed: connection refused" if mode == "dead" else ("Substantial article body from scrim serve. " * 8)
+  >             resp = {"id": rid, "ok": True, "result": txt, "url": cur_url}
+  >         elif cmd == "markdown":
+  >             resp = {"id": rid, "ok": True, "result": "# Article\n\nBody from scrim markdown.\n", "url": cur_url}
+  >         elif cmd == "eval":
+  >             res = "ERR:boom" if mode == "eval-err" else "ok"
+  >             resp = {"id": rid, "ok": True, "result": res, "url": cur_url}
+  >         elif cmd == "html":
+  >             resp = {"id": rid, "ok": True, "result": "<!DOCTYPE html><html><body><main><h1>Article</h1><p>Body</p></main></body></html>", "url": cur_url}
+  >         else:
+  >             resp = {"id": rid, "ok": False, "error": f"unknown {cmd}", "url": cur_url}
+  >         print(json.dumps(resp), flush=True)
+  > EOF
+  $ chmod +x fake-scrim-bin/scrim
+
+  $ PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-real.html \
+  >   --markdown scrim-real.md \
+  >   --metadata scrim-real.json
+  $ jq -r '[.protocol, .classification, .status, .scrim_version] | @tsv' scrim-real.json
+  sandwalk.scrim-render.v1	content	200	scrim 0.1.fake
+  $ grep -q 'Body from scrim markdown.' scrim-real.md
+
+  $ PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "http://127.0.0.1/internal" \
+  >   --rendered-dom scrim-local.html \
+  >   --metadata scrim-local.json
+  scrim fetch URL does not resolve to a public address
+  [64]
+
+  $ FAKE_SCRIM_MODE=private-redirect PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-redir.html \
+  >   --metadata scrim-redir.json
+  scrim final URL does not resolve to a public address
+  [64]
+
+  $ FAKE_SCRIM_MODE=private-dead PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-pdead.html \
+  >   --metadata scrim-pdead.json
+  scrim final URL does not resolve to a public address
+  [64]
+
+  $ FAKE_SCRIM_MODE=dead PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-dead.html \
+  >   --metadata scrim-dead.json
+  Navigation failed: connection refused
+  [65]
+
+  $ FAKE_SCRIM_MODE=bad-json PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-badjson.html \
+  >   --metadata scrim-badjson.json
+  scrim returned invalid JSON output
+  [65]
+
+  $ FAKE_SCRIM_MODE=eval-err PATH="$PWD/fake-scrim-bin:$PATH" ../adapters/scrim-render \
+  >   --url "https://93.184.216.34/article" \
+  >   --rendered-dom scrim-evalerr.html \
+  >   --metadata scrim-evalerr.json
+  scrim DOM preparation failed: ERR:boom
+  [65]
+
+  $ python3 - <<'PY'
+  > import importlib.machinery, importlib.util
+  > loader = importlib.machinery.SourceFileLoader("scrim_render", "../adapters/scrim-render")
+  > spec = importlib.util.spec_from_loader("scrim_render", loader)
+  > mod = importlib.util.module_from_spec(spec)
+  > loader.exec_module(mod)
+  > long_article = ("Substantial security article prose. " * 200) + "captcha access denied"
+  > assert mod.classify(long_article) == "content", mod.classify(long_article)
+  > assert mod.classify("Just a moment... verify you are a human") == "bot-challenge"
+  > assert mod.classify("Please enable JavaScript to view this page.") == "javascript-required"
+  > assert mod.exit_code_for_error(ValueError("bad url")) == 64
+  > assert mod.exit_code_for_error(FileNotFoundError("scrim is unavailable")) == 69
+  > assert mod.exit_code_for_error(RuntimeError("scrim navigation failed")) == 65
+  > assert "timed out" in mod.format_error(TimeoutError())
+  > assert 'st.cv === "hidden"' in mod.PREPARE_DOM_JS
+  > print("scrim_checks_ok")
+  > PY
+  scrim_checks_ok
+
 7. Cyrillic search titles truncate by UTF-8 bytes (<= 500 bytes), not codepoints.
 
   $ python3 - <<'PY' > searxng-cyrillic.json

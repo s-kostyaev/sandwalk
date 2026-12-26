@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+
+if [ "${SCRIM_FAKE_UNAVAILABLE:-0}" = 1 ]; then
+  printf '%s\n' 'scrim is unavailable; install it with `brew install strelov1/scrim/scrim`' >&2
+  exit 69
+fi
+
+if [ "${1:-}" = --version ]; then
+  printf '%s\n' 'scrim 0.1.test'
+  exit 0
+fi
+
+url=
+rendered=
+markdown=
+metadata=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --url) url=$2; shift 2 ;;
+    --rendered-dom) rendered=$2; shift 2 ;;
+    --markdown) markdown=$2; shift 2 ;;
+    --metadata) metadata=$2; shift 2 ;;
+    *) printf 'unexpected scrim argument: %s\n' "$1" >&2; exit 64 ;;
+  esac
+done
+
+[ -z "${SCRIM_TEST_LOG:-}" ] || printf '%s\n' "$url" >>"$SCRIM_TEST_LOG"
+
+if [ "${SCRIM_FAKE_CONTRACT_ERROR:-0}" = 1 ]; then
+  printf '%s\n' 'scrim fetch URL does not resolve to a public address' >&2
+  exit 64
+fi
+
+cat >"$rendered" <<'EOF'
+<!doctype html><html><body><main><h1>Scrim rendered title</h1><p>This content was rendered by scrim after JavaScript executed. It contains enough bounded semantic text for deterministic scrim adapter contract testing and represents an article rather than a challenge or application shell.</p></main></body></html>
+EOF
+
+if [ -n "$markdown" ] && [ "${SCRIM_FAKE_NO_MARKDOWN:-0}" != 1 ]; then
+  if [ "${SCRIM_FAKE_DEGRADED_MARKDOWN:-0}" = 1 ]; then
+    printf '[TABLE]\n' >"$markdown"
+  else
+    cat >"$markdown" <<'EOF'
+# Scrim rendered title
+
+This content was rendered by scrim native markdown fallback.
+EOF
+  fi
+fi
+
+classification=${SCRIM_FAKE_CLASSIFICATION:-content}
+status=${SCRIM_FAKE_STATUS:-200}
+jq -n \
+  --arg requested_url "$url" \
+  --arg classification "$classification" \
+  --argjson status "$status" \
+  '{
+    protocol: "sandwalk.scrim-render.v1",
+    profile: "scrim-public-web-v1",
+    requested_url: $requested_url,
+    final_url: "https://example.test/scrim-rendered",
+    status: $status,
+    redirected: false,
+    visible_text_characters: 225,
+    classification: $classification,
+    scrim_version: "scrim 0.1.test",
+    viewport: {width: 1280, height: 800},
+    wait_profile: "scrim-settle-scroll-v1"
+  }' >"$metadata"
