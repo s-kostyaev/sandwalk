@@ -5,6 +5,8 @@ request=$(cat)
 protocol=$(printf '%s' "$request" | jq -er '.protocol')
 url=$(printf '%s' "$request" | jq -er '.url')
 output_directory=$(printf '%s' "$request" | jq -er '.output_directory')
+browser_session=$(printf '%s' "$request" | jq -r '.browser_session // empty')
+browser_headed=$(printf '%s' "$request" | jq -r 'if .browser_headed == true then "true" else "false" end')
 
 [ "$protocol" = "sandwalk.fetch.v1" ] || {
   printf '%s\n' 'unsupported fetch protocol' >&2
@@ -16,6 +18,15 @@ printf '%s' "$url" | grep -Eq '^https?://' || {
 }
 
 mkdir -p "$output_directory"
+
+# When the caller explicitly requests a persistent browser session or headed
+# window, skip static curl/scrim and dispatch directly to sandwalk-fetch-ixprobe.
+if [ -n "$browser_session" ] || [ "$browser_headed" = "true" ]; then
+  exec sandwalk-fetch-ixprobe <<EOF
+$request
+EOF
+fi
+
 curl_attempt="$output_directory/.curl-attempt"
 scrim_attempt="$output_directory/.scrim-attempt"
 browser_attempt="$output_directory/.browser-attempt"
@@ -154,11 +165,37 @@ esac
 mkdir -p "$browser_attempt"
 browser_request=$(printf '%s' "$request" | jq --arg output "$browser_attempt" '.output_directory = $output')
 browser_status=0
-if printf '%s' "$browser_request" | sandwalk-fetch-playwright >"$output_directory/.browser-result" 2>"$browser_error"
+browser_adapter=ixprobe
+if command -v sandwalk-fetch-ixprobe >/dev/null 2>&1 &&
+   printf '%s' "$browser_request" | sandwalk-fetch-ixprobe >"$output_directory/.browser-result" 2>"$browser_error"
 then
   :
 else
-  browser_status=$?
+  ixprobe_status=$?
+  ixprobe_unavailable=0
+  if ! command -v sandwalk-fetch-ixprobe >/dev/null 2>&1; then
+    ixprobe_unavailable=1
+  else
+    case "$ixprobe_status" in
+      69|126|127) ixprobe_unavailable=1 ;;
+    esac
+  fi
+  if [ "$ixprobe_unavailable" -eq 1 ] && command -v sandwalk-fetch-playwright >/dev/null 2>&1; then
+    browser_adapter=playwright
+    rm -rf "$browser_attempt"
+    mkdir -p "$browser_attempt"
+    if printf '%s' "$browser_request" | sandwalk-fetch-playwright >"$output_directory/.browser-result" 2>"$browser_error"
+    then
+      browser_status=0
+    else
+      browser_status=$?
+    fi
+  else
+    browser_status=$ixprobe_status
+  fi
+fi
+
+if [ "$browser_status" -ne 0 ]; then
   browser_unavailable=0
   case "$browser_status" in
     69|126|127) browser_unavailable=1 ;;
@@ -177,12 +214,12 @@ else
     printf 'fallback scrim: %s\n' "${scrim_msg:-failed}" >&2
   fi
   if [ "$scrim_unavailable" -eq 0 ] && [ "$browser_unavailable" -eq 1 ]; then
-    printf 'fallback playwright: unavailable\n' >&2
+    printf 'fallback %s: unavailable\n' "$browser_adapter" >&2
     exit "$scrim_status"
   fi
   if [ -s "$browser_error" ]; then
     browser_msg=$(compact_file "$browser_error")
-    printf 'fallback playwright: %s\n' "${browser_msg:-failed}" >&2
+    printf 'fallback %s: %s\n' "$browser_adapter" "${browser_msg:-failed}" >&2
   fi
   exit "$browser_status"
 fi
@@ -192,7 +229,8 @@ scrim_note=$( [ -s "$scrim_error" ] && compact_file "$scrim_error" || true )
 [ -n "$scrim_note" ] || scrim_note=failed
 jq --arg reason "$fallback_reason" \
    --arg scrim_error "$scrim_note" \
-  '.fallback = {from: "curl-pandoc", via: "scrim", to: "playwright", reason: $reason, scrim_error: ($scrim_error | .[0:300]), attempts: 3}' \
+   --arg browser_adapter "$browser_adapter" \
+  '.fallback = {from: "curl-pandoc", via: "scrim", to: $browser_adapter, reason: $reason, scrim_error: ($scrim_error | .[0:300]), attempts: 3}' \
   "$output_directory/manifest.json" >"$output_directory/manifest.json.tmp"
 mv "$output_directory/manifest.json.tmp" "$output_directory/manifest.json"
 cleanup_temp

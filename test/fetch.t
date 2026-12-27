@@ -116,7 +116,7 @@ protocol.
   >   hit_00000000000000000000000000000006)
   $ escalated_snapshot=$(dirname "$(printf '%s' "$escalated_fetch" | jq -r '.result.document_path')")
   $ jq -r '[.adapter.name, .fallback.via, .fallback.to, .fallback.reason] | @tsv' "$escalated_snapshot/manifest.json"
-  playwright	scrim	playwright	bot-challenge
+  ixprobe	scrim	ixprobe	bot-challenge
 
 Research fetches fail before invoking an adapter when no claim is supplied.
 

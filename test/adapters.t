@@ -358,10 +358,70 @@ starting Chromium and record the typed reason in the selected manifest.
   scrim	html-application-shell	2
 
 When scrim is unavailable or hits a recoverable browser condition, web-fetch
-escalates once to Playwright and records the three-step fallback chain.
+escalates once to ixprobe by default and records the three-step fallback chain.
+
+  $ mkdir web-escalate-ixprobe-output
+  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=bot-challenge \
+  >   IXPROBE_TEST_LOG="$PWD/escalate-ixprobe.log" \
+  >   PLAYWRIGHT_TEST_LOG="$PWD/escalate-ixprobe-pw.log" \
+  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-escalate-ixprobe-output"}
+  > EOF
+  {"protocol":"sandwalk.fetch-result.v1","manifest":"web-escalate-ixprobe-output/manifest.json"}
+
+  $ jq -r '[.adapter.name, .fallback.from, .fallback.via, .fallback.to, .fallback.reason, .fallback.attempts] | @tsv' web-escalate-ixprobe-output/manifest.json
+  ixprobe	curl-pandoc	scrim	ixprobe	bot-challenge	3
+
+  $ wc -l < escalate-ixprobe.log | tr -d ' '
+  1
+
+  $ test ! -e escalate-ixprobe-pw.log
+
+When browser_session or browser_headed is set, web-fetch routes directly to
+sandwalk-fetch-ixprobe (skipping curl and scrim) and records session/headed in
+the manifest.
+
+  $ mkdir web-ixprobe-session-output
+  $ IXPROBE_TEST_LOG="$PWD/direct-ixprobe.log" \
+  >   SCRIM_TEST_LOG="$PWD/direct-scrim.log" \
+  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/members","output_directory":"web-ixprobe-session-output","browser_session":"reddit-play","browser_headed":true}
+  > EOF
+  {"protocol":"sandwalk.fetch-result.v1","manifest":"web-ixprobe-session-output/manifest.json"}
+
+  $ jq -r '[.adapter.name, .browser.session, .browser.headed, (.fallback // null)] | @tsv' web-ixprobe-session-output/manifest.json
+  ixprobe	reddit-play	true	
+
+  $ cat direct-ixprobe.log
+  https://example.test/members	session=reddit-play	headed=true	public=true	media=true
+
+  $ test ! -e direct-scrim.log
+
+Ixprobe login-wall and headless bot-challenge classifications surface
+actionable handoff/headed hints before publishing a manifest.
+
+  $ mkdir ixprobe-login-output
+  $ IXPROBE_FAKE_CLASSIFICATION=login-wall PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/ixprobe-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/account","output_directory":"ixprobe-login-output","browser_session":"my-site"}
+  > EOF
+  ixprobe result classified as login-wall (sign in via `ixprobe handoff --session my-site --url https://example.test/account` and retry with --browser-session my-site)
+  [65]
+
+  $ mkdir ixprobe-challenge-output
+  $ IXPROBE_FAKE_CLASSIFICATION=bot-challenge PATH="$PWD/fakes:$PATH" \
+  >   ../adapters/ixprobe-fetch >/dev/null <<'EOF'
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/protected","output_directory":"ixprobe-challenge-output"}
+  > EOF
+  ixprobe result classified as bot-challenge (retry with --headed)
+  [65]
+
+When ixprobe is unavailable, web-fetch falls back to Playwright and records the
+three-step fallback chain.
 
   $ mkdir web-escalate-challenge-output
   $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=bot-challenge \
+  >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PLAYWRIGHT_TEST_LOG="$PWD/escalate-playwright.log" \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-escalate-challenge-output"}
@@ -376,6 +436,7 @@ escalates once to Playwright and records the three-step fallback chain.
 
   $ mkdir web-escalate-unavailable-output
   $ CURL_FAKE_DYNAMIC_SHELL=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/application","output_directory":"web-escalate-unavailable-output"}
   > EOF
@@ -425,6 +486,7 @@ domain rather than misclassifying it as environment.
 
   $ mkdir web-no-scrim-pw-target-output
   $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PLAYWRIGHT_FAKE_CLASSIFICATION=bot-challenge \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-no-scrim-pw-target-output"}
@@ -438,6 +500,7 @@ rejects the challenge instead of publishing the curl result.
 
   $ mkdir web-challenge-no-browsers-output
   $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PLAYWRIGHT_FAKE_UNAVAILABLE=1 \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-challenge-no-browsers-output"}
@@ -453,6 +516,7 @@ web-fetch preserves scrim's target exit status instead of blaming Chromium.
 
   $ mkdir web-scrim-target-no-pw-output
   $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=bot-challenge \
+  >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PLAYWRIGHT_FAKE_UNAVAILABLE=1 \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-scrim-target-no-pw-output"}
@@ -466,6 +530,7 @@ web-fetch falls back to publishing the curl result.
 
   $ mkdir web-shell-no-browsers-output
   $ CURL_FAKE_DYNAMIC_SHELL=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PLAYWRIGHT_FAKE_UNAVAILABLE=1 \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/application","output_directory":"web-shell-no-browsers-output"}

@@ -115,6 +115,8 @@ module Fetch_adapter : sig
 
   val request
     :  ?source_root:string
+    -> ?browser_session:string
+    -> ?browser_headed:bool
     -> url:string
     -> output_directory:string
     -> unit

@@ -454,6 +454,7 @@ module Adapter = struct
         || String.is_substring lower ~substring:"could not acquire lock"
         || String.is_substring lower ~substring:"chromium is unavailable"
         || String.is_substring lower ~substring:"scrim is unavailable"
+        || String.is_substring lower ~substring:"ixprobe is unavailable"
       then Environment
       else if code = 64
       then Contract
@@ -859,6 +860,8 @@ module Dispatch = struct
                ; "web-fetch"
                ; "sandwalk-fetch-scrim"
                ; "scrim-fetch"
+               ; "sandwalk-fetch-ixprobe"
+               ; "ixprobe-fetch"
                ; "sandwalk-fetch-playwright"
                ; "playwright-fetch"
                ; "sandwalk-fetch-curl-pandoc"
