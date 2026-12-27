@@ -446,13 +446,16 @@ module Fetch_adapter = struct
     | Queryability_check_failed
   [@@deriving sexp_of]
 
-  let request ?source_root ~url ~output_directory () =
+  let request ?source_root ?browser_session ?browser_headed ~url ~output_directory () =
     `Assoc
       (List.filter_opt
          [ Some ("protocol", `String "sandwalk.fetch.v1")
          ; Some ("url", `String url)
          ; Some ("output_directory", `String output_directory)
          ; Option.map source_root ~f:(fun root -> "source_root", `String root)
+         ; Option.map browser_session ~f:(fun s -> "browser_session", `String s)
+         ; Option.bind browser_headed ~f:(fun b ->
+             if b then Some ("browser_headed", `Bool true) else None)
          ])
   ;;
 

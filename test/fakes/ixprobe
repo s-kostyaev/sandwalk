@@ -1,0 +1,76 @@
+#!/bin/sh
+set -eu
+
+if [ "${IXPROBE_FAKE_UNAVAILABLE:-0}" = 1 ]; then
+  printf '%s\n' '{"ok":false,"error":{"domain":"environment","code":"BROWSER_NOT_FOUND","message":"ixprobe browser unavailable"}}'
+  exit 1
+fi
+
+subcmd=${1:-}
+if [ "$subcmd" != "render" ]; then
+  printf '%s\n' '{"ok":false,"error":{"domain":"contract","code":"UNKNOWN_SUBCOMMAND","message":"fake ixprobe only supports render"}}'
+  exit 1
+fi
+shift
+
+url=${1:-}
+shift
+rendered=
+raw=
+metadata=
+session=
+headed=false
+public_only=false
+block_media=false
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --rendered-dom) rendered=$2; shift 2 ;;
+    --raw-response) raw=$2; shift 2 ;;
+    --metadata) metadata=$2; shift 2 ;;
+    --session) session=$2; shift 2 ;;
+    --headed) headed=true; shift 1 ;;
+    --public-only) public_only=true; shift 1 ;;
+    --block-media) block_media=true; shift 1 ;;
+    *) printf '{"ok":false,"error":{"domain":"contract","code":"BAD_ARG","message":"unexpected arg %s"}}\n' "$1"; exit 1 ;;
+  esac
+done
+
+[ -z "${IXPROBE_TEST_LOG:-}" ] || printf '%s\tsession=%s\theaded=%s\tpublic=%s\tmedia=%s\n' "$url" "$session" "$headed" "$public_only" "$block_media" >>"$IXPROBE_TEST_LOG"
+
+cat >"$rendered" <<'EOF'
+<!doctype html><html><body><main><h1>Ixprobe Rendered Title</h1><p>This content was rendered by ixprobe after JavaScript executed. It contains enough bounded semantic text for deterministic browser adapter contract testing and represents an article rather than a challenge or shell.</p></main></body></html>
+EOF
+[ -z "$raw" ] || cp "$rendered" "$raw"
+
+classification=${IXPROBE_FAKE_CLASSIFICATION:-content}
+status=${IXPROBE_FAKE_STATUS:-200}
+jq -n \
+  --arg url "$url" \
+  --arg classification "$classification" \
+  --arg session "$session" \
+  --argjson headed "$headed" \
+  --argjson status "$status" \
+  '{
+    profile: "ixprobe-public-web-v1",
+    url: $url,
+    final_url: "https://example.test/ixprobe-rendered",
+    status: $status,
+    content_type: "text/html; charset=utf-8",
+    redirect_chain: [],
+    request_count: 5,
+    visible_text_characters: 230,
+    classification: $classification,
+    ixprobe_version: "0.1.0",
+    chromium_version: "Chrome/159.0.test",
+    wait_profile: "load+network-quiet-v1",
+    headed: $headed,
+    session: (if ($session | length) > 0 then $session else null end),
+    public_only: true
+  }' >"$metadata"
+
+jq -nc \
+  --arg url "$url" \
+  --arg classification "$classification" \
+  --argjson status "$status" \
+  '{ok: true, result: {url: $url, status: $status, classification: $classification}}'

@@ -164,16 +164,32 @@ uses scrim as the first JS fallback:
   $ jq -r '[.adapter.name, .fallback.from, .fallback.to, .fallback.reason] | @tsv' "$PWD/fetch-scrim-out/manifest.json"
   scrim	curl-pandoc	scrim	bot-challenge
 
-When scrim is unavailable and Playwright fails with a target error, swq keeps
+When scrim is unavailable and ixprobe fails with a target error, swq keeps
 the target error domain instead of misclassifying it as environment:
 
   $ out=$(CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
-  >   PLAYWRIGHT_FAKE_CLASSIFICATION=bot-challenge \
+  >   IXPROBE_FAKE_CLASSIFICATION=bot-challenge \
   >   PATH="$PWD/fakes:$PATH" \
-  >   swq fetch "https://example.test/challenge" --out-dir "$PWD/fetch-pw-target-out")
+  >   swq fetch "https://example.test/challenge" --out-dir "$PWD/fetch-ixprobe-target-out")
   [1]
   $ printf '%s\n' "$out" | jq -c '{ok, code: .error.code, is_target: (.error.message | contains("[target, exit 65]"))}'
   {"ok":false,"code":"FETCH_ADAPTER_FAILED","is_target":true}
+
+Explicit --browser-session and --headed route directly to ixprobe:
+
+  $ out=$(IXPROBE_TEST_LOG="$PWD/swq-ixprobe.log" PATH="$PWD/fakes:$PATH" \
+  >   swq fetch "https://example.test/members" --browser-session reddit-play --headed --out-dir "$PWD/fetch-ixprobe-sess-out")
+  $ printf '%s\n' "$out" | jq -c '{ok, final_url: .result.final_url}'
+  {"ok":true,"final_url":"https://example.test/ixprobe-rendered"}
+  $ jq -r '[.adapter.name, .browser.session, .browser.headed] | @tsv' "$PWD/fetch-ixprobe-sess-out/manifest.json"
+  ixprobe	reddit-play	true
+  $ cat "$PWD/swq-ixprobe.log"
+  https://example.test/members	session=reddit-play	headed=true	public=true	media=true
+
+Invalid --browser-session slugs fail closed before running any adapter:
+
+  $ swq fetch "https://example.test/members" --browser-session Bad_Slug | jq -c '{ok, code: .error.code}'
+  {"ok":false,"code":"INVALID_BROWSER_SESSION"}
 
   $ ls -A "$PWD/swq-cache-bad"
   $ kill "$SERVER_PID" 2>/dev/null || true

@@ -50,7 +50,7 @@ it as the full content of a page.
 ## Fetch and inspect
 
 ```console
-swq fetch "<url-or-locator>" [--out-dir <empty-or-new-dir>] [--source-root <dir>] [--adapter <executable>]
+swq fetch "<url-or-locator>" [--out-dir <empty-or-new-dir>] [--source-root <dir>] [--adapter <executable>] [--browser-session <slug>] [--headed]
 ```
 
 Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
@@ -60,7 +60,21 @@ Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
 - `file://...` → `sandwalk-fetch-file`
 - YouTube URLs → `sandwalk-fetch-youtube`
 - `http://` / `https://` → `sandwalk-fetch-web` (curl/pandoc with bounded
-  `scrim` and Playwright JS fallbacks and Docling for PDFs)
+  `scrim` and `ixprobe` JS fallbacks, falling back to Playwright only when
+  `ixprobe` is unavailable, and Docling for PDFs)
+
+When a page requires user login or blocks headless browsers (for example
+returning HTTP `403` / `bot-challenge` or `login-wall`):
+
+- For bot-sensitive public pages, retry with `--headed`:
+  `swq fetch "<url>" --headed`
+- For authenticated pages, first let the user sign in via
+  `ixprobe handoff --session <slug> --url "<login-url>"` and confirm, then
+  fetch with that persistent session:
+  `swq fetch "<url>" --browser-session <slug> [--headed]`
+- Passing `--browser-session` or `--headed` routes directly to
+  `sandwalk-fetch-ixprobe` (skipping static `curl`/`scrim`). Inside a sandbox
+  (such as `srt`), make sure the user started `ixprobe serve` on the host.
 
 When `--out-dir` is omitted, artifacts are written to a fresh directory under
 `SWQ_CACHE_DIR`, `XDG_CACHE_HOME/swq`, or the platform cache directory

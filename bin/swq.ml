@@ -260,9 +260,35 @@ let fetch_command =
          "--adapter"
          (optional string)
          ~doc:"PATH Fetch adapter executable (defaults by URL scheme)"
+     and browser_session =
+       flag
+         "--browser-session"
+         (optional string)
+         ~doc:
+           "SLUG Optional persistent ixprobe browser session (e.g. after \
+            `ixprobe handoff` login)"
+     and browser_headed =
+       flag
+         "--headed"
+         no_arg
+         ~doc:
+           "Render via ixprobe in a visible headed browser window (useful for \
+            bot-sensitive sites)"
      in
      fun () ->
        let url = String.strip url in
+       let validated_session =
+         match browser_session with
+         | None -> Ok None
+         | Some raw ->
+           (match Sandwalk_core.Slug.of_string raw with
+            | Ok s -> Ok (Some (Sandwalk_core.Slug.to_string s))
+            | Error err -> Error (Sandwalk_core.Slug.Error.message err))
+       in
+       match validated_session with
+       | Error message ->
+         print_failure_and_exit ~code:"INVALID_BROWSER_SESSION" ~message ()
+       | Ok browser_session ->
        if String.is_empty url || String.length url > 2048
        then
          print_failure_and_exit
@@ -299,6 +325,8 @@ let fetch_command =
            let request =
              Sandwalk_protocol.Fetch_adapter.request
                ?source_root
+               ?browser_session
+               ~browser_headed
                ~url
                ~output_directory
                ()
