@@ -584,20 +584,18 @@ runs the curl connector because server-provided Markdown, static HTML, and PDFs
 are cheaper and preserve a response closer to the publisher's transport. It
 publishes that result directly when the normalized document contains semantic
 content. For a non-PDF transport failure, an HTML application shell, a
-JavaScript-required notice, or a recognized bot-challenge document, it makes at
-most one lightweight fallback attempt with `sandwalk-fetch-scrim` and, only if
-`scrim` is unavailable or fails on a recoverable browser condition (for example
-a bot challenge, unhydrated shell, empty output, or render failure), escalates
-to at most one fallback attempt with `sandwalk-fetch-ixprobe`. PDF and other
-binary normalization failures, contract rejections (such as non-public URLs),
-and `scrim` `login-wall` or `paywall` classifications never escalate to
-`ixprobe`. The selected manifest records whether fallback occurred, whether
-escalation went through `scrim`, and the bounded reason. A failed fallback does
-not publish the curl attempt's challenge or application shell as a snapshot
-(except when both `scrim` and `ixprobe` are unavailable in the environment for
-a non-empty `html-application-shell` curl result). When the caller explicitly
-passes `--browser-session <slug>` or `--headed`, `sandwalk-fetch-web` bypasses
-static `curl`/`scrim` and dispatches directly to `sandwalk-fetch-ixprobe`.
+JavaScript-required notice, or a recognized bot-challenge document, it falls
+back directly to at most one attempt with `sandwalk-fetch-ixprobe`. PDF and
+other binary normalization failures and contract rejections (such as non-public
+URLs) never fall back to `ixprobe`. The selected manifest records whether
+fallback occurred and the bounded reason. A failed fallback does not publish
+the curl attempt's challenge or application shell as a snapshot (except when
+`ixprobe` is unavailable in the environment for a non-empty
+`html-application-shell` curl result). When the caller explicitly passes
+`--browser-session <slug>` or `--headed`, `sandwalk-fetch-web` bypasses static
+`curl` and dispatches directly to `sandwalk-fetch-ixprobe`. Lightweight `scrim`
+rendering (`sandwalk-fetch-scrim`) is not part of the default chain and remains
+available via explicit `--adapter sandwalk-fetch-scrim`.
 
 The `scrim` connector (`sandwalk-fetch-scrim` / `sandwalk-scrim-render`) drives
 a fresh ephemeral `scrim serve` JSONL session without cookies, credentials,

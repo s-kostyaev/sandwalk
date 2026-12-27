@@ -113,12 +113,11 @@ For excerpts, use either `--lines first:last` or
 The default web adapter first uses the bounded curl connector. It dispatches
 genuine remote PDFs to the same Docling normalizer instead of treating binary
 input as HTML. For a non-PDF transport failure, recognized bot challenge,
-JavaScript-required notice, or HTML application shell, it makes at most one
-lightweight fallback attempt with `sandwalk-fetch-scrim` and escalates to
-`sandwalk-fetch-ixprobe` (ephemeral `BrowserContext` via native CDP) only when
-`scrim` is unavailable or fails on a recoverable browser condition. PDF,
-contract, login-wall, and paywall failures never escalate to `ixprobe`; browser
-challenge, login, and paywall results are rejected rather than published. Pass
+JavaScript-required notice, or HTML application shell, it falls back directly
+to `sandwalk-fetch-ixprobe` (ephemeral `BrowserContext` via native CDP). PDF
+and contract failures never fall back to `ixprobe`; browser challenge, login,
+and paywall results are rejected rather than published. Lightweight `scrim`
+rendering remains available via explicit `--adapter sandwalk-fetch-scrim`. Pass
 `--browser-session <slug>` or `--headed` on `sandwalk fetch` to dispatch
 directly to `sandwalk-fetch-ixprobe` when persistent login state (from
 `ixprobe handoff`) or a headed browser window is explicitly needed. The selected manifest

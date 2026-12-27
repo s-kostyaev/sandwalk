@@ -60,7 +60,8 @@ Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
 - `file://...` → `sandwalk-fetch-file`
 - YouTube URLs → `sandwalk-fetch-youtube`
 - `http://` / `https://` → `sandwalk-fetch-web` (curl/pandoc with bounded
-  `scrim` and `ixprobe` JS fallbacks, and Docling for PDFs)
+  `ixprobe` JS fallback, and Docling for PDFs; `--adapter sandwalk-fetch-scrim`
+  remains available explicitly for browserless environments)
 
 When a page requires user login or blocks headless browsers (for example
 returning HTTP `403` / `bot-challenge` or `login-wall`):

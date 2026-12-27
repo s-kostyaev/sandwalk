@@ -155,25 +155,33 @@ When --out-dir is omitted, swq uses SWQ_CACHE_DIR and removes owned dirs on erro
   {"ok":false,"code":"FETCH_ARTIFACT_ERROR"}
 
 Default web fetch in swq automatically routes through sandwalk-fetch-web and
-uses scrim as the first JS fallback:
+falls back directly to ixprobe (without invoking scrim):
 
-  $ out=$(CURL_FAKE_CHALLENGE=1 PATH="$PWD/fakes:$PATH" \
-  >   swq fetch "https://example.test/challenge" --out-dir "$PWD/fetch-scrim-out")
+  $ out=$(CURL_FAKE_CHALLENGE=1 SCRIM_TEST_LOG="$PWD/swq-default-scrim.log" \
+  >   PATH="$PWD/fakes:$PATH" \
+  >   swq fetch "https://example.test/challenge" --out-dir "$PWD/fetch-ixprobe-out")
   $ printf '%s\n' "$out" | jq -c '{ok, final_url: .result.final_url, media_type: .result.document_media_type}'
-  {"ok":true,"final_url":"https://example.test/scrim-rendered","media_type":"text/markdown"}
-  $ jq -r '[.adapter.name, .fallback.from, .fallback.to, .fallback.reason] | @tsv' "$PWD/fetch-scrim-out/manifest.json"
-  scrim	curl-pandoc	scrim	bot-challenge
+  {"ok":true,"final_url":"https://example.test/ixprobe-rendered","media_type":"text/markdown"}
+  $ jq -r '[.adapter.name, .fallback.from, .fallback.to, .fallback.reason] | @tsv' "$PWD/fetch-ixprobe-out/manifest.json"
+  ixprobe	curl-pandoc	ixprobe	bot-challenge
+  $ test ! -e "$PWD/swq-default-scrim.log"
 
-When scrim is unavailable and ixprobe fails with a target error, swq keeps
-the target error domain instead of misclassifying it as environment:
+When ixprobe fails with a target error, swq keeps the target error domain:
 
-  $ out=$(CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  $ out=$(CURL_FAKE_CHALLENGE=1 \
   >   IXPROBE_FAKE_CLASSIFICATION=bot-challenge \
   >   PATH="$PWD/fakes:$PATH" \
   >   swq fetch "https://example.test/challenge" --out-dir "$PWD/fetch-ixprobe-target-out")
   [1]
   $ printf '%s\n' "$out" | jq -c '{ok, code: .error.code, is_target: (.error.message | contains("[target, exit 65]"))}'
   {"ok":false,"code":"FETCH_ADAPTER_FAILED","is_target":true}
+
+Scrim remains available when selected explicitly via --adapter:
+
+  $ out=$(PATH="$PWD/fakes:$PATH" \
+  >   swq fetch "https://example.test/challenge" --adapter sandwalk-fetch-scrim --out-dir "$PWD/fetch-explicit-scrim-out")
+  $ jq -r '.adapter.name' "$PWD/fetch-explicit-scrim-out/manifest.json"
+  scrim
 
 Explicit --browser-session and --headed route directly to ixprobe:
 
