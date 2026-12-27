@@ -93,8 +93,8 @@ source text is preserved as text/plain without going through Docling.
   file-text	document.el	text/plain
 
 Ordinary remote locators select the bounded web dispatcher by default, which
-tries scrim before escalating to ixprobe through the unchanged snapshot
-protocol.
+falls back directly to ixprobe through the unchanged snapshot protocol (while
+scrim remains available via explicit --adapter).
 
   $ sqlite3 workspace/fetch-test/database/sandwalk.sqlite3 \
   >   "INSERT INTO search_hits (hit_ref, query_id, position, url, title, snippet) VALUES ('hit_00000000000000000000000000000006', 1, 3, 'https://example.test/challenge', 'Dynamic fixture', 'Dynamic fixture snippet.');"
@@ -107,16 +107,16 @@ protocol.
 
   $ browser_snapshot=$(dirname "$(printf '%s' "$browser_fetch" | jq -r '.result.document_path')")
   $ jq -r '[.adapter.name, .fallback.to, .fallback.reason] | @tsv' "$browser_snapshot/manifest.json"
-  scrim	scrim	bot-challenge
+  ixprobe	ixprobe	bot-challenge
 
-  $ escalated_fetch=$(CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=bot-challenge \
-  >   PATH="$PWD/fakes:$PATH" sandwalk fetch \
+  $ scrim_fetch=$(PATH="$PWD/fakes:$PATH" sandwalk fetch \
   >   --slug fetch-test --directory-prefix workspace \
   >   --claim claim_00000000000000000000000000000001 \
+  >   --adapter sandwalk-fetch-scrim \
   >   hit_00000000000000000000000000000006)
-  $ escalated_snapshot=$(dirname "$(printf '%s' "$escalated_fetch" | jq -r '.result.document_path')")
-  $ jq -r '[.adapter.name, .fallback.via, .fallback.to, .fallback.reason] | @tsv' "$escalated_snapshot/manifest.json"
-  ixprobe	scrim	ixprobe	bot-challenge
+  $ scrim_snapshot=$(dirname "$(printf '%s' "$scrim_fetch" | jq -r '.result.document_path')")
+  $ jq -r '.adapter.name' "$scrim_snapshot/manifest.json"
+  scrim
 
 Research fetches fail before invoking an adapter when no claim is supplied.
 

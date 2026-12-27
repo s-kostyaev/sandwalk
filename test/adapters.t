@@ -336,8 +336,8 @@ back to scrim or ixprobe.
   $ test ! -e widgets-scrim.log
   $ test ! -e widgets-ixprobe.log
 
-Bot challenges and HTML application shells fall back to scrim first without
-starting ixprobe and record the typed reason in the selected manifest.
+Bot challenges and HTML application shells fall back directly to ixprobe
+without invoking scrim and record the typed reason in the selected manifest.
 
   $ mkdir web-challenge-output
   $ CURL_FAKE_CHALLENGE=1 SCRIM_TEST_LOG="$PWD/challenge-scrim.log" \
@@ -348,12 +348,12 @@ starting ixprobe and record the typed reason in the selected manifest.
   {"protocol":"sandwalk.fetch-result.v1","manifest":"web-challenge-output/manifest.json"}
 
   $ jq -r '[.adapter.name, .fallback.from, .fallback.to, .fallback.reason, .fallback.attempts] | @tsv' web-challenge-output/manifest.json
-  scrim	curl-pandoc	scrim	bot-challenge	2
+  ixprobe	curl-pandoc	ixprobe	bot-challenge	2
 
-  $ wc -l < challenge-scrim.log | tr -d ' '
+  $ wc -l < challenge-ixprobe.log | tr -d ' '
   1
 
-  $ test ! -e challenge-ixprobe.log
+  $ test ! -e challenge-scrim.log
 
   $ mkdir web-shell-output
   $ CURL_FAKE_DYNAMIC_SHELL=1 PATH="$PWD/fakes:$PATH" \
@@ -363,34 +363,7 @@ starting ixprobe and record the typed reason in the selected manifest.
   {"protocol":"sandwalk.fetch-result.v1","manifest":"web-shell-output/manifest.json"}
 
   $ jq -r '[.adapter.name, .fallback.reason, .fallback.attempts] | @tsv' web-shell-output/manifest.json
-  scrim	html-application-shell	2
-
-When scrim is unavailable or hits a recoverable browser condition, web-fetch
-escalates once to ixprobe and records the three-step fallback chain.
-
-  $ mkdir web-escalate-ixprobe-output
-  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=bot-challenge \
-  >   IXPROBE_TEST_LOG="$PWD/escalate-ixprobe.log" \
-  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
-  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-escalate-ixprobe-output"}
-  > EOF
-  {"protocol":"sandwalk.fetch-result.v1","manifest":"web-escalate-ixprobe-output/manifest.json"}
-
-  $ jq -r '[.adapter.name, .fallback.from, .fallback.via, .fallback.to, .fallback.reason, .fallback.attempts] | @tsv' web-escalate-ixprobe-output/manifest.json
-  ixprobe	curl-pandoc	scrim	ixprobe	bot-challenge	3
-
-  $ wc -l < escalate-ixprobe.log | tr -d ' '
-  1
-
-  $ mkdir web-escalate-unavailable-output
-  $ CURL_FAKE_DYNAMIC_SHELL=1 SCRIM_FAKE_UNAVAILABLE=1 \
-  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
-  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/application","output_directory":"web-escalate-unavailable-output"}
-  > EOF
-  {"protocol":"sandwalk.fetch-result.v1","manifest":"web-escalate-unavailable-output/manifest.json"}
-
-  $ jq -r '[.adapter.name, .fallback.via, .fallback.to, .fallback.attempts] | @tsv' web-escalate-unavailable-output/manifest.json
-  ixprobe	scrim	ixprobe	3
+  ixprobe	html-application-shell	2
 
 When browser_session or browser_headed is set, web-fetch routes directly to
 sandwalk-fetch-ixprobe (skipping curl and scrim) and records session/headed in
@@ -412,88 +385,37 @@ the manifest.
 
   $ test ! -e direct-scrim.log
 
-Scrim login-wall, paywall, and contract rejections never escalate to ixprobe.
-
-  $ mkdir web-scrim-login-output
-  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=login-wall \
-  >   IXPROBE_TEST_LOG="$PWD/login-ixprobe.log" \
-  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
-  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/login","output_directory":"web-scrim-login-output"}
-  > EOF
-  fallback scrim: scrim result classified as login-wall
-  [65]
-
-  $ test ! -e login-ixprobe.log
-
-  $ mkdir web-scrim-paywall-output
-  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=paywall \
-  >   IXPROBE_TEST_LOG="$PWD/paywall-ixprobe.log" \
-  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
-  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/paywall","output_directory":"web-scrim-paywall-output"}
-  > EOF
-  fallback scrim: scrim result classified as paywall
-  [65]
-
-  $ test ! -e paywall-ixprobe.log
-
-  $ mkdir web-scrim-contract-output
-  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CONTRACT_ERROR=1 \
-  >   IXPROBE_TEST_LOG="$PWD/contract-ixprobe.log" \
-  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
-  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/private","output_directory":"web-scrim-contract-output"}
-  > EOF
-  fallback scrim: scrim fetch URL does not resolve to a public address
-  [64]
-
-  $ test ! -e contract-ixprobe.log
-
-When scrim is unavailable and ixprobe fails with a target error, web-fetch
-reports `fallback scrim: unavailable` so Sandwalk preserves ixprobe's target
+When ixprobe fails with a target error, web-fetch preserves ixprobe's target
 domain rather than misclassifying it as environment.
 
-  $ mkdir web-no-scrim-ixprobe-target-output
-  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  $ mkdir web-ixprobe-target-output
+  $ CURL_FAKE_CHALLENGE=1 \
   >   IXPROBE_FAKE_CLASSIFICATION=bot-challenge \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
-  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-no-scrim-ixprobe-target-output"}
+  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-ixprobe-target-output"}
   > EOF
-  fallback scrim: unavailable
   fallback ixprobe: ixprobe result classified as bot-challenge (retry with --headed)
   [65]
 
-When both scrim and ixprobe are unavailable for a bot-challenge, web-fetch
-rejects the challenge instead of publishing the curl result.
+When ixprobe is unavailable for a bot-challenge, web-fetch rejects the
+challenge instead of publishing the curl result.
 
   $ mkdir web-challenge-no-browsers-output
-  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  $ CURL_FAKE_CHALLENGE=1 \
   >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-challenge-no-browsers-output"}
   > EOF
-  fallback scrim: scrim is unavailable; install it with `brew install strelov1/scrim/scrim`
   fallback ixprobe: ixprobe BROWSER_NOT_FOUND: ixprobe browser unavailable
   [69]
 
   $ test ! -e web-challenge-no-browsers-output/manifest.json
 
-When scrim runs and fails with a target error while ixprobe is unavailable,
-web-fetch preserves scrim's target exit status instead of blaming the browser.
-
-  $ mkdir web-scrim-target-no-ixprobe-output
-  $ CURL_FAKE_CHALLENGE=1 SCRIM_FAKE_CLASSIFICATION=bot-challenge \
-  >   IXPROBE_FAKE_UNAVAILABLE=1 \
-  >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch >/dev/null <<'EOF'
-  > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/challenge","output_directory":"web-scrim-target-no-ixprobe-output"}
-  > EOF
-  fallback scrim: scrim result classified as bot-challenge
-  fallback ixprobe: unavailable
-  [65]
-
-When both scrim and ixprobe are unavailable for an html-application-shell,
-web-fetch falls back to publishing the curl result.
+When ixprobe is unavailable for an html-application-shell, web-fetch falls back
+to publishing the curl result.
 
   $ mkdir web-shell-no-browsers-output
-  $ CURL_FAKE_DYNAMIC_SHELL=1 SCRIM_FAKE_UNAVAILABLE=1 \
+  $ CURL_FAKE_DYNAMIC_SHELL=1 \
   >   IXPROBE_FAKE_UNAVAILABLE=1 \
   >   PATH="$PWD/fakes:$PATH" ../adapters/web-fetch <<'EOF'
   > {"protocol":"sandwalk.fetch.v1","url":"https://example.test/application","output_directory":"web-shell-no-browsers-output"}
@@ -513,7 +435,7 @@ starts scrim or ixprobe.
   {"protocol":"sandwalk.fetch-result.v1","manifest":"web-failure-output/manifest.json"}
 
   $ jq -r '[.adapter.name, .fallback.reason] | @tsv' web-failure-output/manifest.json
-  scrim	primary-adapter-failed
+  ixprobe	primary-adapter-failed
 
   $ mkdir web-pdf-failure-output
   $ CURL_FAKE_PDF_FAILURE=1 SCRIM_TEST_LOG="$PWD/pdf-scrim.log" \
