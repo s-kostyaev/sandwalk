@@ -88,7 +88,7 @@ Markdown.
 The latest release can be installed from its Git tag with opam:
 
 ```console
-opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.9.0
+opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.10.0
 ```
 
 Install only the runtime tools needed by the source and export adapters you
@@ -99,7 +99,7 @@ build on Linux) and escalates to [`ixprobe`](https://github.com/s-kostyaev/ixpro
 unavailable or cannot render a page:
 
 ```console
-opam pin add ixprobe https://github.com/s-kostyaev/ixprobe.git
+opam pin add ixprobe https://github.com/s-kostyaev/ixprobe.git#v0.1.0
 ```
 
 ## Runtime Tools
