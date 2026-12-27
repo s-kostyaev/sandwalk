@@ -862,8 +862,6 @@ module Dispatch = struct
                ; "scrim-fetch"
                ; "sandwalk-fetch-ixprobe"
                ; "ixprobe-fetch"
-               ; "sandwalk-fetch-playwright"
-               ; "playwright-fetch"
                ; "sandwalk-fetch-curl-pandoc"
                ; "curl-pandoc-fetch"
                ]

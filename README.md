@@ -23,9 +23,12 @@ structured HTML article for agents while always retaining the matching
 versioned PDF for readers, with PDF-to-Docling fallback when HTML fails its
 quality gate. The default web dispatcher makes a bounded `scrim` fallback first for
 JavaScript application shells, bot challenges, and non-PDF transport failures,
-escalating to Playwright/Chromium only when `scrim` is unavailable or cannot
-render the page; browser challenge, login, paywall, and HTTP-error pages are
-rejected.
+escalating to [`ixprobe`](https://github.com/s-kostyaev/ixprobe) (native OCaml
+CDP over system Chrome/Chromium/Brave) only when `scrim` is unavailable or
+cannot render the page; browser challenge, login, paywall, and HTTP-error pages
+are rejected. Passing `--browser-session <slug>` or `--headed` routes directly
+to `ixprobe` for persistent logins (via `ixprobe handoff`) or bot-sensitive
+pages.
 YouTube snapshots use real source chapters when present and
 otherwise retain a flat timestamped `transcript.txt`; the latter is never
 disguised as Markdown. The YouTube adapter requires `yt-dlp` and downloads
@@ -91,11 +94,12 @@ opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.9.0
 Install only the runtime tools needed by the source and export adapters you
 use. The default web JS fallback uses `scrim` first
 (`brew install strelov1/scrim/scrim` on macOS arm64, or Nix / Cargo source
-build on Linux) and escalates to Playwright/Chromium only when `scrim` is
+build on Linux) and escalates to [`ixprobe`](https://github.com/s-kostyaev/ixprobe)
+(native OCaml CDP over system Chrome/Chromium/Brave) only when `scrim` is
 unavailable or cannot render a page:
 
 ```console
-uv run --with playwright==1.65.2 playwright install chromium
+opam pin add ixprobe https://github.com/s-kostyaev/ixprobe.git
 ```
 
 ## Runtime Tools
@@ -150,12 +154,13 @@ type is used:
 - [`scrim`](https://github.com/strelov1/scrim) for the fast, lightweight first
   JavaScript-rendering web fallback (`brew install strelov1/scrim/scrim` on
   macOS arm64, or Nix / Cargo source build on Linux). Used automatically by
-  `sandwalk-fetch-web` (and `swq fetch`) before escalating to Playwright, or
+  `sandwalk-fetch-web` (and `swq fetch`) before escalating to `ixprobe`, or
   explicitly via `--adapter sandwalk-fetch-scrim`.
-- `uv` for the pinned Playwright browser fallback (used only when `scrim` is
-  unavailable or cannot render a page). Install its matching Chromium runtime
-  once with
-  `uv run --with playwright==1.65.2 playwright install chromium`.
+- [`ixprobe`](https://github.com/s-kostyaev/ixprobe) for the native OCaml CDP
+  browser fallback over system Chrome/Chromium/Brave (used when `scrim` is
+  unavailable or cannot render a page, or directly when `--browser-session` /
+  `--headed` is passed; inside a sandbox such as `srt`, start `ixprobe serve`
+  once on the host).
 - `yt-dlp` for YouTube caption snapshots.
 - [`xberg`](https://github.com/xberg-io/xberg) for the optional explicit fast
   local-document adapter. Sandwalk's current profile is tested with Xberg

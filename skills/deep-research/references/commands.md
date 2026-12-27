@@ -114,11 +114,14 @@ The default web adapter first uses the bounded curl connector. It dispatches
 genuine remote PDFs to the same Docling normalizer instead of treating binary
 input as HTML. For a non-PDF transport failure, recognized bot challenge,
 JavaScript-required notice, or HTML application shell, it makes at most one
-lightweight fallback attempt with `sandwalk-fetch-scrim` and escalates to a
-fresh, non-persistent Playwright context only when `scrim` is unavailable or
-fails on a recoverable browser condition. PDF, contract, login-wall, and
-paywall failures never escalate to Playwright; browser challenge, login, and
-paywall results are rejected rather than published. The selected manifest
+lightweight fallback attempt with `sandwalk-fetch-scrim` and escalates to
+`sandwalk-fetch-ixprobe` (ephemeral `BrowserContext` via native CDP) only when
+`scrim` is unavailable or fails on a recoverable browser condition. PDF,
+contract, login-wall, and paywall failures never escalate to `ixprobe`; browser
+challenge, login, and paywall results are rejected rather than published. Pass
+`--browser-session <slug>` or `--headed` on `sandwalk fetch` to dispatch
+directly to `sandwalk-fetch-ixprobe` when persistent login state (from
+`ixprobe handoff`) or a headed browser window is explicitly needed. The selected manifest
 records any fallback chain and its reason. For arXiv abstract, HTML, or PDF
 hits the curl connector prefers
 the structured article HTML for `document.md`, always retains the matching

@@ -24,8 +24,6 @@
   ../adapters/scrim-fetch
   ../adapters/scrim-render
   ../adapters/ixprobe-fetch
-  ../adapters/playwright-fetch
-  ../adapters/playwright-render
   ../adapters/web-html-filter.lua
   ../adapters/arxiv-html-filter.lua
   ../adapters/file-fetch
