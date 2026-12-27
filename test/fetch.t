@@ -93,7 +93,7 @@ source text is preserved as text/plain without going through Docling.
   file-text	document.el	text/plain
 
 Ordinary remote locators select the bounded web dispatcher by default, which
-tries scrim before escalating to Playwright through the unchanged snapshot
+tries scrim before escalating to ixprobe through the unchanged snapshot
 protocol.
 
   $ sqlite3 workspace/fetch-test/database/sandwalk.sqlite3 \

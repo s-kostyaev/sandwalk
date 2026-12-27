@@ -161,32 +161,7 @@ restart-search scope parity.
   {"ok":false,"error":{"code":"INVALID_WORK_PACKET","message":"Work-packet fixed fields or integrity_md5 changed. Run sandwalk continue again, edit only editable, and keep integrity_md5 unchanged."}}
   [1]
 
-6. Playwright classifier bounds CHALLENGE on text length and classifies error domains.
-
-  $ python3 - <<'PY'
-  > import importlib.machinery, importlib.util, sys, types
-  > pw = types.ModuleType("playwright")
-  > pw_async = types.ModuleType("playwright.async_api")
-  > for name in ("Browser", "Request", "Route", "async_playwright"):
-  >     setattr(pw_async, name, object)
-  > sys.modules["playwright"] = pw
-  > sys.modules["playwright.async_api"] = pw_async
-  > loader = importlib.machinery.SourceFileLoader("pw_render", "../adapters/playwright-render")
-  > spec = importlib.util.spec_from_loader("pw_render", loader)
-  > mod = importlib.util.module_from_spec(spec)
-  > loader.exec_module(mod)
-  > long_article = ("Substantial security article prose. " * 200) + "captcha access denied"
-  > assert mod.classify(long_article) == "content", mod.classify(long_article)
-  > assert mod.classify("Just a moment... verify you are a human") == "bot-challenge"
-  > assert mod.exit_code_for_error(ValueError("bad url")) == 64
-  > assert mod.exit_code_for_error(PermissionError("Operation not permitted")) == 69
-  > assert mod.exit_code_for_error(RuntimeError("Chromium is unavailable")) == 69
-  > assert mod.exit_code_for_error(RuntimeError("navigation timeout")) == 65
-  > print("playwright_checks_ok")
-  > PY
-  playwright_checks_ok
-
-6b. Scrim renderer validates public URLs, handles scrim serve JSONL (including
+6. Scrim renderer validates public URLs, handles scrim serve JSONL (including
 status=0 network failures and private-redirect rejection), and classifies errors.
 
   $ mkdir -p fake-scrim-bin

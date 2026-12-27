@@ -588,14 +588,16 @@ JavaScript-required notice, or a recognized bot-challenge document, it makes at
 most one lightweight fallback attempt with `sandwalk-fetch-scrim` and, only if
 `scrim` is unavailable or fails on a recoverable browser condition (for example
 a bot challenge, unhydrated shell, empty output, or render failure), escalates
-to at most one fallback attempt with `sandwalk-fetch-playwright`. PDF and other
+to at most one fallback attempt with `sandwalk-fetch-ixprobe`. PDF and other
 binary normalization failures, contract rejections (such as non-public URLs),
 and `scrim` `login-wall` or `paywall` classifications never escalate to
-Playwright. The selected manifest records whether fallback occurred, whether
+`ixprobe`. The selected manifest records whether fallback occurred, whether
 escalation went through `scrim`, and the bounded reason. A failed fallback does
 not publish the curl attempt's challenge or application shell as a snapshot
-(except when both `scrim` and Playwright are unavailable in the environment for
-a non-empty `html-application-shell` curl result).
+(except when both `scrim` and `ixprobe` are unavailable in the environment for
+a non-empty `html-application-shell` curl result). When the caller explicitly
+passes `--browser-session <slug>` or `--headed`, `sandwalk-fetch-web` bypasses
+static `curl`/`scrim` and dispatches directly to `sandwalk-fetch-ixprobe`.
 
 The `scrim` connector (`sandwalk-fetch-scrim` / `sandwalk-scrim-render`) drives
 a fresh ephemeral `scrim serve` JSONL session without cookies, credentials,
@@ -603,12 +605,12 @@ user profile, layout, painting, stealth plugins, or CAPTCHA solvers, within a
 60-second process bound and a 20 MiB rendered-DOM bound. Before launching
 `scrim`, and again on the post-navigation `final_url`, it validates that the
 URL uses HTTP or HTTPS and resolves only to global IP addresses. Unlike
-Playwright's per-request route interceptor, `scrim` v0.1.1 does not expose a
-transport-level request filter or mandatory egress proxy, so intermediate HTTP
-redirects and page-initiated JavaScript subresource requests inside `scrim`
-cannot currently be intercepted for SSRF; callers that require strict
-subresource egress isolation must enforce it at the network/container boundary
-or select `sandwalk-fetch-playwright` explicitly. After navigation and bounded
+`ixprobe`'s per-request CDP `Fetch.enable` interceptor, `scrim` v0.1.1 does not
+expose a transport-level request filter or mandatory egress proxy, so
+intermediate HTTP redirects and page-initiated JavaScript subresource requests
+inside `scrim` cannot currently be intercepted for SSRF; callers that require
+strict subresource egress isolation must enforce it at the network/container
+boundary or select `sandwalk-fetch-ixprobe` explicitly. After navigation and bounded
 scroll, `sandwalk-scrim-render` extracts visible text for classification
 (`content`, `empty`, `javascript-required`, `bot-challenge`, `login-wall`,
 `paywall`, `http-error`, or `network-error`), optionally captures `scrim`'s
@@ -630,15 +632,18 @@ response bytes or response `Content-Type` headers, the snapshot retains
 `scrim-rendered-dom-to-gfm-no-raw-html-v1` extraction profile (or
 `scrim-native-markdown-fallback-v1` on Pandoc degradation).
 
-The Playwright connector executes JavaScript in a fresh, non-persistent Chromium
-context and serializes the rendered DOM after a bounded load-and-settle profile.
-It disables downloads, service workers, browser permissions, dialogs, popups,
-local-file navigation, and requests whose host resolves only to loopback,
-private, link-local, multicast, or otherwise non-global addresses. It does not
-load cookies, credentials, a user profile, stealth plugins, CAPTCHA solvers, or
-proxy configuration. Images, media, and fonts are blocked; scripts, styles, and
-same-page data requests remain available. The renderer applies request-count,
-navigation-time, settle-time, raw-response, and rendered-DOM bounds.
+The `ixprobe` connector (`sandwalk-fetch-ixprobe`) invokes `ixprobe render`
+over system Chrome/Chromium/Brave via native OCaml CDP (or via `ixprobe serve`
+when running inside a sandbox such as `srt`) and serializes the rendered DOM
+after a bounded load-and-settle profile. By default it uses a fresh ephemeral
+`BrowserContext` without cookies or user profile; when `--browser-session` is
+explicitly passed, it renders inside a temporary tab of that persistent session
+(inheriting login state established via `ixprobe handoff`) and closes only that
+tab afterwards. It disables downloads and blocks images, media, fonts, and any
+initial URL, redirect, or subresource whose host resolves to loopback, private,
+link-local, multicast, or otherwise non-global addresses (`--public-only
+--block-media`), enforcing request-count, settle-time, raw-response, and
+rendered-DOM bounds.
 
 The browser snapshot retains `raw-response.html` when the main response is
 bounded HTML, `rendered-dom.html`, sanitized browser metadata, and the normalized
@@ -646,21 +651,21 @@ bounded HTML, `rendered-dom.html`, sanitized browser metadata, and the normalize
 remains the final queryability gate. Browser metadata classifies the visible
 result as `content`, `empty`, `bot-challenge`, `login-wall`, `paywall`, or
 `http-error`.
-Only `content` can be published. The manifest records the Playwright and
-Chromium versions, viewport, locale, timezone, wait profile, visible-text size,
-input and rendered-DOM hashes, normalized-document hash, and sanitized
-configuration digest under the
-`playwright-rendered-dom-to-gfm-no-raw-html-v1` extraction profile.
+Only `content` can be published. The manifest records the `ixprobe` and
+Chromium versions, viewport, locale, timezone, wait profile, `headed` flag,
+optional `session`, visible-text size, input and rendered-DOM hashes,
+normalized-document hash, and sanitized configuration digest under the
+`ixprobe-rendered-dom-to-gfm-no-raw-html-v1` extraction profile.
 
 A response explicitly labeled `text/markdown` becomes `document.md` directly.
-HTML across `curl-pandoc`, `scrim`, and `playwright` uses the
+HTML across `curl-pandoc`, `scrim`, and `ixprobe` uses the
 HTML-to-GitHub-flavored Markdown path with Pandoc's raw-HTML extension disabled
 and the bundled `sandwalk-web-html-filter.lua` AST filter. That filter replaces
 `<br>` inside simple table cells with spaces so data tables stay GFM pipe
 tables, linearizes nested or multi-block layout tables into ordinary Markdown
 blocks instead of letting `gfm-raw_html` drop them to literal `[TABLE]`, and
 strips decorative `data:image/svg+xml` icons while keeping non-empty alt text.
-Playwright also rejects severely degraded Pandoc conversions instead of
+`ixprobe` also rejects severely degraded Pandoc conversions instead of
 publishing collapsed `[TABLE]` placeholders. A response with PDF magic bytes, regardless of a generic or
 incorrect content type, is normalized by the same pinned Docling profile as a
 local PDF. A response labeled as PDF without PDF magic is rejected instead of

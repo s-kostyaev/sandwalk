@@ -16,8 +16,6 @@
   (scrim-fetch as sandwalk-fetch-scrim)
   (scrim-render as sandwalk-scrim-render)
   (ixprobe-fetch as sandwalk-fetch-ixprobe)
-  (playwright-fetch as sandwalk-fetch-playwright)
-  (playwright-render as sandwalk-playwright-render)
   (web-html-filter.lua as sandwalk-web-html-filter.lua)
   (arxiv-html-filter.lua as sandwalk-arxiv-html-filter.lua)
   (file-fetch as sandwalk-fetch-file)
