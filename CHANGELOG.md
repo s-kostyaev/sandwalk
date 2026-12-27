@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-27
+
+### Native `ixprobe` browser renderer and Playwright removal
+
+- Replace the Python/`uv`/Playwright browser fallback (`sandwalk-fetch-playwright`
+  and `sandwalk-playwright-render`) with the native OCaml CDP adapter
+  `sandwalk-fetch-ixprobe` backed by `ixprobe render --public-only --block-media`
+  over system Chrome/Chromium/Brave (and transparently routed through
+  `ixprobe serve` inside sandboxes such as `srt`).
+- Simplify `sandwalk-fetch-web` to the bounded 3-tier chain
+  `curl-pandoc → scrim → ixprobe`, while normalizing rendered DOM through the
+  shared `sandwalk-web-html-filter.lua`, Pandoc, and `mq .tree` pipeline under
+  the `ixprobe-rendered-dom-to-gfm-no-raw-html-v1` extraction profile.
+- Add optional `--browser-session <slug>` and `--headed` flags to both
+  `swq fetch` and `sandwalk fetch` (passed through `sandwalk.fetch.v1`) to
+  dispatch directly to `sandwalk-fetch-ixprobe` when persistent login state
+  (established via `ixprobe handoff`) or a headed browser window is explicitly
+  needed, with actionable hints on `login-wall` and headless `bot-challenge`.
+- Speed up GitHub Actions CI with the official `ocaml/opam` container and opam
+  switch caching.
+- Update `DESIGN.md`, `README.md`, `sandwalk explain FETCH_ADAPTER_FAILED`, the
+  bundled `deep-research` and `swq` skills, and cram regression suites.
+
 ## 0.9.0 — 2026-12-26
 
 ### Lightweight `scrim` JS fallback and web HTML normalization
