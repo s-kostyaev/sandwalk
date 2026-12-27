@@ -18,6 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Mark workspace as safe for git
+        run: git config --system --add safe.directory "$PWD"
+
       - name: Install system tools
         run: |
           sudo apt-get update
