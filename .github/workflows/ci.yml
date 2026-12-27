@@ -8,22 +8,39 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    container:
+      image: ocaml/opam:ubuntu-24.04-ocaml-5.4
+      options: --user root
+    env:
+      OPAMROOT: /home/opam/.opam
+      OPAMYES: "true"
+      OPAMCOLOR: always
     steps:
       - uses: actions/checkout@v4
+
+      - name: Mark workspace as safe for git
+        run: git config --system --add safe.directory "$PWD"
 
       - name: Install system tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y jq ripgrep sqlite3 libsqlite3-dev pkg-config python3
+          sudo apt-get install -y jq ripgrep sqlite3 libsqlite3-dev pkg-config python3 file fontconfig fonts-dejavu-core
 
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
+      - name: Cache opam switch
+        id: opam-cache
+        uses: actions/cache@v4
         with:
-          ocaml-compiler: 5.4.x
-          dune-cache: true
+          path: /home/opam/.opam
+          key: opam-ubuntu-24.04-5.4-${{ hashFiles('sandwalk.opam', 'dune-project') }}
+          restore-keys: |
+            opam-ubuntu-24.04-5.4-
 
       - name: Install OCaml dependencies
-        run: opam install . --deps-only --with-test --yes
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        run: |
+          opam repo set-url default https://opam.ocaml.org
+          opam update
+          opam install . --deps-only --with-test --yes
 
       - name: Build and test
         run: |
