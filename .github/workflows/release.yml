@@ -58,6 +58,7 @@ jobs:
 
       - name: Resolve release tag
         id: resolve_tag
+        shell: bash
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
@@ -99,6 +100,7 @@ jobs:
 
       - name: Resolve release tag
         id: resolve_tag
+        shell: bash
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
@@ -129,6 +131,7 @@ jobs:
 
       - name: Resolve release tag
         id: resolve_tag
+        shell: bash
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
