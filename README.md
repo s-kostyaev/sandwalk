@@ -86,10 +86,30 @@ Markdown.
 
 ## Installation
 
-The latest release can be installed from its Git tag with opam:
+### Homebrew (macOS & Linux, no OCaml required)
 
 ```console
-opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.10.1
+brew install s-kostyaev/tap/sandwalk
+```
+
+### Prebuilt binaries (GitHub Releases, no OCaml required)
+
+Download the archive for your platform (`darwin-arm64` or `linux-x86_64`) from
+[GitHub Releases](https://github.com/s-kostyaev/sandwalk/releases/latest). The
+archive bundles `sandwalk`, `swq`, all `sandwalk-*` adapter scripts, and the
+portable agent skills under `share/sandwalk/skills/`:
+
+```console
+tar -xzf sandwalk-v0.10.2-darwin-arm64.tar.gz
+cp sandwalk-v0.10.2-darwin-arm64/bin/* /usr/local/bin/
+```
+
+### Build from source (opam)
+
+The latest release can also be installed from its Git tag with opam:
+
+```console
+opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.10.2
 ```
 
 Install only the runtime tools needed by the source and export adapters you
