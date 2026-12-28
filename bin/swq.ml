@@ -474,4 +474,4 @@ let command =
     [ "search", search_command; "fetch", fetch_command ]
 ;;
 
-let () = Command_unix.run ~version:"0.10.1" command
+let () = Command_unix.run ~version:"0.10.2" command
