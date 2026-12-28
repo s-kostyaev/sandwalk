@@ -1,7 +1,7 @@
 open! Core
 open! Async
 
-let version = "0.10.0"
+let version = "0.10.1"
 
 let about_command =
   Async.Command.async

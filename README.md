@@ -89,7 +89,7 @@ Markdown.
 The latest release can be installed from its Git tag with opam:
 
 ```console
-opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.10.0
+opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.10.1
 ```
 
 Install only the runtime tools needed by the source and export adapters you

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.10.1 — 2026-12-28
+
+### Direct `curl-pandoc → ixprobe` default web-fetch chain
+
+- Simplify the default `sandwalk-fetch-web` escalation chain to 2 tiers
+  (`curl-pandoc → ixprobe`), removing `scrim` from the automatic fallback path
+  so JS-heavy pages escalate directly to native `ixprobe` (and its warm render
+  pool under `ixprobe serve`).
+- Keep `sandwalk-fetch-scrim` and `sandwalk-scrim-render` intact and tested for
+  explicit opt-in via `--adapter sandwalk-fetch-scrim`.
+- Update `DESIGN.md`, `README.md`, `swq` and `deep-research` skills, and cram
+  test suites.
+
 ## 0.10.0 — 2026-12-27
 
 ### Native `ixprobe` browser renderer and Playwright removal
