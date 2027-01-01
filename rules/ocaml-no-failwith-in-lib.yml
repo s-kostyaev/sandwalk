@@ -1,0 +1,27 @@
+id: ocaml-no-failwith-in-lib
+language: ocaml
+severity: warning
+files:
+  - 'lib/**/*.ml'
+  - '**/lib/**/*.ml'
+ignores:
+  - 'test/**'
+  - '**/test/**'
+  - 'bin/**'
+  - '**/bin/**'
+message: Avoid untyped failwith/invalid_arg exceptions in lib/; return a typed domain error instead.
+note: >-
+  sandwalk/AGENTS.md: Represent domain failures as typed errors (`Result.t` / domain
+  error variants) and render concise, domain-classified messages at the CLI boundary.
+  Inline `let%test` / `let%expect_test` blocks are automatically excluded by AST structure.
+rule:
+  all:
+    - kind: value_path
+    - regex: '^((Core|Stdlib)\.)?(failwith|invalid_arg)$'
+    - not:
+        inside:
+          kind: value_definition
+          has:
+            kind: attribute_id
+            regex: '^(test|test_unit|expect_test)$'
+          stopBy: end

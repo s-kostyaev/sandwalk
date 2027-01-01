@@ -1,0 +1,18 @@
+id: ocamli-core-purity
+language: ocamli
+severity: error
+files:
+  - 'lib/core/**/*.mli'
+  - '**/lib/core/**/*.mli'
+message: Forbidden impure module reference in lib/core/ interface (.mli).
+note: >-
+  sandwalk/AGENTS.md: `sandwalk_core` signatures must not leak Async, SQLite,
+  Core_unix, Unix, Sys, or channel types. Keep core interfaces pure.
+rule:
+  all:
+    - kind: module_name
+    - regex: '^(Async|Async_unix|Core_unix|Sqlite3|Unix|Sys|In_channel|Out_channel)$'
+    - inside:
+        any:
+          - kind: module_path
+          - kind: extended_module_path

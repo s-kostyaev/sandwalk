@@ -1,0 +1,10 @@
+id: ocamli-core-purity
+valid:
+  - |
+    type t
+    val of_string : string -> (t, string) result
+invalid:
+  - |
+    val load : string -> string Async.Deferred.t
+  - |
+    val handle : Sqlite3.db -> unit
