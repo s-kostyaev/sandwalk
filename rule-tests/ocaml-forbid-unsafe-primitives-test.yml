@@ -1,0 +1,13 @@
+id: ocaml-forbid-unsafe-primitives
+valid:
+  - |
+    let run_tool prog args = Process.run ~prog ~args ()
+  - |
+    let coerce = function `Int n -> n | `Str s -> Int.of_string s
+invalid:
+  - |
+    let cast x = Obj.magic x
+  - |
+    let run_sh cmd = Sys.command cmd
+  - |
+    let run_sh2 cmd = Unix.system cmd

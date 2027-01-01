@@ -1,4 +1,4 @@
-.PHONY: build test install audit clean
+.PHONY: build test install lint-ast audit clean
 
 build:
 	dune build @install
@@ -8,6 +8,11 @@ test:
 
 install:
 	dune build @install && dune install
+
+lint-ast:
+	./scripts/ensure-ast-grep-grammars.sh --langs ocaml,ocamli
+	ast-grep test --custom-languages allow --skip-snapshot-tests
+	ast-grep scan --custom-languages allow --report-style medium lib bin
 
 audit:
 	@auditor="$(HOME)/projects/metaharness/skills/agent-harness-engineering/scripts/harness_audit.py"; \

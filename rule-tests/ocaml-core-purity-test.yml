@@ -1,0 +1,17 @@
+id: ocaml-core-purity
+valid:
+  - |
+    open! Core
+    let slug_of_string s = String.lowercase s
+  - |
+    let next_id ~generate_id () = generate_id ()
+invalid:
+  - |
+    open Async
+    let load () = Deferred.return ()
+  - |
+    let read_it path = In_channel.read_all path
+  - |
+    let now () = Core_unix.gettimeofday ()
+  - |
+    let open_db path = Sqlite3.db_open path
