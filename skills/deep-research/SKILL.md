@@ -93,79 +93,15 @@ retrieval path. The fetch result also declares `document_media_type`. Navigate
 with `rg -n`, then read only bounded line ranges around matches. Do not run
 `mq` against plain text or read an entire long transcript into context.
 
-For installed GNU Info or active Emacs Info manuals, run `sandwalk search` with
-`--adapter sandwalk-search-texiq`. Use `--source-root <info-directory>` only
-when an explicit Info directory is required; the adapter otherwise searches the
-active Emacs `Info-directory-list` followed by the ordinary Info path. Returned
-`info://texiq/` hits select the matching fetch adapter automatically and become
-exact-node `text/plain` snapshots. Read the returned `document_path` with the
-same bounded `rg -n` workflow as any other plain-text snapshot; do not invoke
-`texiq` directly while this skill is active.
+Read [references/retrieval-adapters.md](references/retrieval-adapters.md) when
+working with specialized source adapters:
 
-For user-authorized local documents, run `sandwalk search` with exactly one
-`--source-root <directory>`. The root must already be readable inside the
-agent's filesystem sandbox. Sandwalk records it with every hit, defaults to
-the `ugrep+` connector, and later selects the local-file fetch dispatcher for
-`file://` hits. Ordinary text and source files return `text/plain`; rich
-documents are delegated to the structured Docling connector. Remote PDF hits
-use the same structured normalization. For arXiv hits, Sandwalk prefers the
-article HTML for `document.md` and retains the matching versioned `source.pdf`
-for the user; an unusable HTML representation falls back to Docling
-automatically. Inspect the returned primary document according to its declared
-media type; never treat the search snippet as document content.
-
-When the source meaning depends on a diagram, page layout, handwriting, or
-another visual feature that normalized text does not preserve, use
-`sandwalk visual create` on the retained rich-document snapshot page. It accepts
-only a supported paginated artifact named by the immutable snapshot manifest,
-renders one full page with a bounded fixed profile, and never invokes a model.
-PDF is direct; Office, OpenDocument, RTF, EPUB/FB2, Visio, and Publisher inputs
-use a temporary LibreOffice-to-PDF conversion before Poppler. Treat the returned
-PNG—not page numbering from another native viewer—as authoritative visual
-evidence, because font availability and renderer differences can affect
-non-PDF pagination. Inspect the PNG with vision before attaching it. The
-required description is your short observation for navigation; it is not a
-quotation and cannot substitute for inspecting the image. Prefer exact excerpts
-for ordinary textual claims. Visual capture is a permitted bounded detour from
-a current excerpt/finding packet: create and attach the visual with the current
-claim, do not apply the now-stale packet, then run `sandwalk continue` to derive
-a fresh packet from durable state.
-
-The explicit `sandwalk-fetch-xberg` alternative targets the Xberg v1 CLI and
-is intended for simple local documents where its lower operational cost is
-useful. Its bundled profile disables result caching, layout-to-Markdown,
-layout-dependent reading-order rewriting, VLM, and remote enrichment. It
-retains Xberg's structured JSON plus quality metrics and rejects structured
-tables that disappear from Markdown. Keep Docling as the default for complex
-PDF or rich-document hierarchy unless a broader reviewed corpus establishes a
-new default.
-
-For repeated or semantic retrieval over local documents or Info manuals, first
-build the discovery cache outside the research workflow with exactly one of:
-
-```console
-sandwalk index build --source-root <authorized-directory> \
-  --index-directory <index-directory>
-sandwalk index build --info-manual <manual-or-path> [--emacs] \
-  --index-directory <index-directory>
-```
-
-Then use `sandwalk search ... --source-index <index-directory>`. This runs one
-typed QMD `vec:` query with `--no-rerank`, so neither query expansion nor a
-reranking model is loaded. QMD projections and snippets are never evidence;
-`sandwalk fetch` verifies the selected entry and unchanged original input, then
-publishes the exact normalized document under its original `file://` or
-`info://texiq/` provenance. Rebuild the index when fetch reports that it is
-stale. Use `qmd doctor` to verify automatically selected acceleration. Set
-`QMD_FORCE_CPU=1` only when Metal/CUDA/Vulkan is unavailable or prohibited by
-the agent sandbox; expect slower queries. Do not invoke QMD search or retrieval
-directly while this skill is active.
-
-For YouTube hits, the default constructor uses source chapters when they exist.
-If it returns `text/plain`, the video had no usable source chapter structure:
-search the timestamped transcript with `rg -n` and read bounded ranges. Never
-invent headings, summarize unread transcript regions, or fetch the video,
-audio, or captions outside Sandwalk.
+- [GNU Info manuals](references/retrieval-adapters.md#gnu-info-manuals) (`sandwalk-search-texiq`, `info://texiq/`).
+- [Local documents, PDFs, and arXiv](references/retrieval-adapters.md#local-documents-pdfs-and-arxiv) (`--source-root`, `ugrep+`, Docling).
+- [Visual page capture](references/retrieval-adapters.md#visual-page-capture) (`sandwalk visual create` for diagrams/layout).
+- [Xberg local fetch alternative](references/retrieval-adapters.md#xberg-local-fetch-alternative) (`sandwalk-fetch-xberg`).
+- [Semantic discovery index (QMD)](references/retrieval-adapters.md#semantic-discovery-index-qmd) (`sandwalk index build` / `--source-index`).
+- [YouTube transcripts](references/retrieval-adapters.md#youtube-transcripts) (chapters vs bounded `rg -n` search).
 
 ## Workflow
 
@@ -205,63 +141,19 @@ audio, or captions outside Sandwalk.
    submit the report, review every hashed block, and finalize. When the user
    requests a PDF, run `sandwalk export pdf --slug <slug>` after completion.
 
-### Independent review
+### Review and drafting
 
-Whenever a sealed finding needs `finding review` or a submitted draft needs
-`draft review`—whether you entered review via `sandwalk continue` or manual CLI
-commands—and your harness supports delegating to a fresh subagent or validation
-worker, **delegate the review to an independent worker with no writer chat
-history**:
+Before `finding review`, report drafting, or `draft review`, read
+[references/review-and-drafting.md](references/review-and-drafting.md):
 
-- If using manual commands, run `sandwalk continue --slug <slug>` first so
-  `artifacts/work/current.json` materializes the bounded fixed review context.
-  Always pass `artifacts/work/current.json` to the reviewer (it provides
-  `fixed.allowed_verdicts`, `block_md5`, fixed evidence paths for
-  `review-finding`, and `writer_pack_path`, block `kind`, and `citations` for
-  `review-report`) so the reviewer uses the exact allowed verdicts
-  (`supported`, `partially-supported`, `unsupported`, `contradicted`) and never
-  invents custom labels like `"ok"`.
-- The reviewer must reject (`unsupported` or `contradicted`) or downgrade
-  (`partially-supported`) any finding or `factual` report block whose material
-  claims exceed its exact cited evidence or stuff claims onto an unrelated
-  citation, and must reject any `synthesis` block that introduces unverified
-  external facts.
-- Apply the reviewer's exact verdicts.
-  - If a finding reviewer marks a finding `unsupported` or `contradicted`,
-    narrow or correct the statement with `sandwalk finding revise --slug <slug> --finding <step/key> --claim-file <path> --claim <claim_id>`
-    (and/or attach stronger evidence), then seal and re-review the new revision.
-  - If a report reviewer marks any block `unsupported` or `contradicted`,
-    **submit those verdicts first** via `sandwalk apply` / `sandwalk draft review`
-    so Sandwalk transitions back to `drafting`, then edit and submit a new
-    complete report revision (`revision 2`) and re-review it—never edit a local
-    draft file and approve the old revision 1.
-
-When no worker delegation is available, run a dedicated adversarial
-evidence-only pass: re-read the exact excerpt/visual files or
-`exports/writer-pack.md` fresh and apply the same strict rejection criteria
-before filling `editable`.
-
-### Citation-safe drafting and labeled synthesis
-
-Report blocks are separated by blank lines. Headings may be uncited. Every
-ordinary (`factual`) prose block—including short lead-in prose before a
-list—must include at least one current `[cite:step-key/finding-key]` token that
-directly supports every material claim in that block.
-
-Never commit **citation stuffing**: do not attach `[cite:...]` to claims about
-the user's own project, architecture analogies, or extrapolations that the cited
-source never mentions. When adding author synthesis, cross-finding trade-offs,
-or project-specific implications, put them in a separate block starting with
-`[synthesis]` (or `> [synthesis]`), grounded in the report's cited findings
-without introducing new unverified external facts. Sandwalk allows `[synthesis]`
-blocks alongside cited factual blocks, renders `[synthesis]` as `**Synthesis:**`
-at finalization, and marks them `kind: "synthesis"` during `draft review`.
-
-When Sandwalk reports `REPORT_BLOCK_UNCITED`, use the returned block preview to
-edit that exact block inside `editable.report_markdown`—either cite the matching
-finding for factual prose or convert clearly labeled author implications into a
-`[synthesis]` block; do not repair a separate draft file and do not guess the
-ordinal.
+- [Independent review](references/review-and-drafting.md#independent-review):
+  delegate reviews to a fresh worker without writer chat history using
+  `artifacts/work/current.json`, enforce `fixed.allowed_verdicts`, and submit
+  rejections through the state machine before creating a new revision.
+- [Citation-safe drafting and labeled synthesis](references/review-and-drafting.md#citation-safe-drafting-and-labeled-synthesis):
+  cite every `factual` block with `[cite:step-key/finding-key]`, use
+  `[synthesis]` blocks for author implications instead of citation stuffing,
+  and fix `REPORT_BLOCK_UNCITED` directly in `editable.report_markdown`.
 
 On interruption, use the continuation loop. Use `sandwalk resume` only when
 you need its richer crash diagnostics or bounded recovery report. Do not edit
