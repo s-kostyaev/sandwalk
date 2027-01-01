@@ -9,15 +9,16 @@ ignores:
   - '**/test/**'
   - 'bin/**'
   - '**/bin/**'
-message: Avoid untyped failwith/invalid_arg exceptions in lib/; return a typed domain error instead.
+message: Avoid untyped failwith/invalid_arg exceptions in lib/; return a typed error instead.
 note: >-
-  sandwalk/AGENTS.md: Represent domain failures as typed errors (`Result.t` / domain
-  error variants) and render concise, domain-classified messages at the CLI boundary.
-  Inline `let%test` / `let%expect_test` blocks are automatically excluded by AST structure.
+  Return a typed `Result.t` / `Or_error.t` / domain diagnostic error across
+  library boundaries instead of raising untyped `failwith` or `invalid_arg`.
+  Inline `let%test`, `let%test_unit`, and `let%expect_test` blocks are
+  automatically excluded by AST structure.
 rule:
   all:
     - kind: value_path
-    - regex: '^((Core|Stdlib)\.)?(failwith|invalid_arg)$'
+    - regex: '^(?:(?:Base|Core|Stdlib)\.)?(?:failwith|invalid_arg)$'
     - not:
         inside:
           kind: value_definition

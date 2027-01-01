@@ -26,6 +26,7 @@ dune exec sandwalk -- about
 ```
 
 Run `dune build @install` and `dune runtest` before handing off changes.
+Run `make lint-ast` to verify AST lint rules and rule tests.
 
 ## Git workflow
 
