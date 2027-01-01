@@ -6,7 +6,10 @@
   identifiers, state transitions, persistence, adapters, logging, hints, or
   skill behavior. It is the canonical design document.
 - Read [skills/deep-research/SKILL.md](skills/deep-research/SKILL.md) (and
-  [skills/deep-research/references/commands.md](skills/deep-research/references/commands.md))
+  its `references/` guides:
+  [commands.md](skills/deep-research/references/commands.md),
+  [retrieval-adapters.md](skills/deep-research/references/retrieval-adapters.md),
+  [review-and-drafting.md](skills/deep-research/references/review-and-drafting.md))
   when changing CLI commands, work-packet fields, review gates, adapter
   defaults, or agent research workflows so the bundled skill stays synchronized.
 - Read [skills/swq/SKILL.md](skills/swq/SKILL.md) when changing the stateless

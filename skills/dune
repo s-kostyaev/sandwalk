@@ -5,5 +5,7 @@
   (deep-research/SKILL.md as skills/deep-research/SKILL.md)
   (deep-research/agents/openai.yaml as skills/deep-research/agents/openai.yaml)
   (deep-research/references/commands.md as skills/deep-research/references/commands.md)
+  (deep-research/references/retrieval-adapters.md as skills/deep-research/references/retrieval-adapters.md)
+  (deep-research/references/review-and-drafting.md as skills/deep-research/references/review-and-drafting.md)
   (swq/SKILL.md as skills/swq/SKILL.md)
   (swq/agents/openai.yaml as skills/swq/agents/openai.yaml)))
