@@ -443,7 +443,9 @@ module Adapter = struct
 
     let classify_exit code detail =
       let lower = String.lowercase detail in
-      if
+      if code = 65
+      then Target
+      else if
         String.is_substring lower ~substring:"is not set"
         || String.is_substring lower ~substring:"operation not permitted"
         || String.is_substring lower ~substring:"could not acquire lock"
@@ -849,7 +851,18 @@ module Dispatch = struct
   let fetch_timeout ~url ~adapter =
     let base = Filename.basename adapter in
     Time_float.Span.of_sec
-      (if List.mem [ "sandwalk-fetch-exa"; "exa-fetch" ] base ~equal:String.equal
+      (if List.mem
+            [ "sandwalk-fetch-exa"
+            ; "exa-fetch"
+            ; "sandwalk-fetch-firecrawl"
+            ; "firecrawl-fetch"
+            ; "sandwalk-fetch-jina"
+            ; "jina-fetch"
+            ; "sandwalk-fetch-tavily"
+            ; "tavily-fetch"
+            ]
+            base
+            ~equal:String.equal
        then 120.
        else if String.is_prefix url ~prefix:"file://"
           || is_youtube_url url

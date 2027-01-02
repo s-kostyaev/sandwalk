@@ -10,8 +10,10 @@ pacing via `SANDWALK_SEARXNG_MIN_INTERVAL_MS`, default `1000`, `0` disables).
 Optional API-backed web search adapters can be selected with `--adapter` or
 `SANDWALK_SEARCH_ADAPTER`: `sandwalk-search-exa` (`EXA_API_KEY`),
 `sandwalk-search-brave` (`BRAVE_API_KEY`; `SANDWALK_BRAVE_MODE` `web` or
-`llm-context`), `sandwalk-search-tavily` (`TAVILY_API_KEY`), and
-`sandwalk-search-serper` (`SERPER_API_KEY`).
+`llm-context`), `sandwalk-search-tavily` (`TAVILY_API_KEY`),
+`sandwalk-search-serper` (`SERPER_API_KEY`), `sandwalk-search-firecrawl`
+(`FIRECRAWL_API_KEY`, optional on a custom self-hosted
+`SANDWALK_FIRECRAWL_ENDPOINT`), and `sandwalk-search-kagi` (`KAGI_API_KEY`).
 
 The default web fetch dispatcher (`sandwalk-fetch-web`) paces same-host
 requests (`SANDWALK_HOST_MIN_INTERVAL_MS`, default `500`), enforces HTTP `429`
@@ -20,9 +22,14 @@ not escalate HTTP `429`, `404`, or `410` to `ixprobe`. After a successful
 `html-application-shell` or `javascript-required` fallback to `ixprobe`, it
 caches a short host JS-shell hint (`SANDWALK_HOST_JS_HINT_TTL_SECONDS`, default
 `600`) so non-PDF follow-ups to the same host skip `curl`; `.pdf` URLs always
-remain on `curl-pandoc` + Docling. Explicit `--adapter sandwalk-fetch-exa`
-retrieves normalized Markdown through Exa's `/contents` API (`EXA_API_KEY`,
-optional `SANDWALK_EXA_LIVECRAWL`, default `fallback`), and
+remain on `curl-pandoc` + Docling. Explicit API-backed web fetch adapters
+retrieve normalized `mq`-validated Markdown: `--adapter sandwalk-fetch-exa`
+(`EXA_API_KEY`, optional `SANDWALK_EXA_LIVECRAWL`, default `fallback`),
+`--adapter sandwalk-fetch-firecrawl` (`FIRECRAWL_API_KEY`, optional on custom
+`SANDWALK_FIRECRAWL_ENDPOINT`), `--adapter sandwalk-fetch-jina` (works
+anonymously or with optional `JINA_API_KEY`), and
+`--adapter sandwalk-fetch-tavily` (`TAVILY_API_KEY`, optional
+`SANDWALK_TAVILY_EXTRACT_DEPTH`: `basic` default or `advanced`).
 `--adapter sandwalk-fetch-scrim` remains available for browserless environments.
 
 ## GNU Info manuals

@@ -1,6 +1,6 @@
 ---
 name: swq
-description: Run quick, stateless web, local-document, or GNU Info searches and single-page fetches via the `swq` CLI over Sandwalk adapters (SearXNG by default, or Exa/Brave/Tavily/Serper/ddgr/texiq/ugrep+/qmd). Use for ad-hoc lookup and page reading when you do NOT need a durable `deep-research` workspace, provenance database, or reviewed report.
+description: Run quick, stateless web, local-document, or GNU Info searches and single-page fetches via the `swq` CLI over Sandwalk adapters (SearXNG by default, or Exa/Brave/Tavily/Serper/Firecrawl/Kagi/ddgr/texiq/ugrep+/qmd; plus Firecrawl/Jina/Tavily/Exa fetch). Use for ad-hoc lookup and page reading when you do NOT need a durable `deep-research` workspace, provenance database, or reviewed report.
 ---
 
 # swq
@@ -36,8 +36,11 @@ Common overrides:
 - **Brave** (requires `BRAVE_API_KEY`; optional `SANDWALK_BRAVE_MODE`: `web`
   default or `llm-context`):
   `swq search "<query>" --adapter sandwalk-search-brave`
-- **Tavily / Serper**: set `TAVILY_API_KEY` / `SERPER_API_KEY` and select
-  `sandwalk-search-tavily` / `sandwalk-search-serper`.
+- **Tavily / Serper / Kagi**: set `TAVILY_API_KEY` / `SERPER_API_KEY` /
+  `KAGI_API_KEY` and select `sandwalk-search-tavily` / `sandwalk-search-serper`
+  / `sandwalk-search-kagi`.
+- **Firecrawl**: set `FIRECRAWL_API_KEY` (optional when a custom self-hosted
+  `SANDWALK_FIRECRAWL_ENDPOINT` is set) and select `sandwalk-search-firecrawl`.
 - **SearXNG pacing**: `sandwalk-search-searxng` paces requests by
   `SANDWALK_SEARXNG_MIN_INTERVAL_MS` (default `1000`, `0` disables).
 - **GNU Info (`texiq`)**: `swq search "<query>" --adapter sandwalk-search-texiq`
@@ -67,9 +70,9 @@ Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
 - `http://` / `https://` → `sandwalk-fetch-web` (per-host pacing & `429`
   cooldowns, `curl`/`pandoc` with bounded `ixprobe` JS fallback and short
   non-PDF host JS-shell hints, and Docling for PDFs; HTTP `429`/`404`/`410` do
-  not escalate to `ixprobe`; `--adapter sandwalk-fetch-exa` for Exa Contents
-  API and `--adapter sandwalk-fetch-scrim` for browserless JS rendering remain
-  available explicitly)
+  not escalate to `ixprobe`; explicit `--adapter` options remain available for
+  `sandwalk-fetch-exa`, `sandwalk-fetch-firecrawl`, `sandwalk-fetch-jina`,
+  `sandwalk-fetch-tavily`, and browserless `sandwalk-fetch-scrim`)
 
 When a page requires user login or blocks headless browsers (for example
 returning HTTP `403` / `bot-challenge` or `login-wall`):
@@ -80,9 +83,14 @@ returning HTTP `403` / `bot-challenge` or `login-wall`):
   `ixprobe handoff --session <slug> --url "<login-url>"` and confirm, then
   fetch with that persistent session:
   `swq fetch "<url>" --browser-session <slug> [--headed]`
-- For blocked public articles when `EXA_API_KEY` is configured, you can also
-  try `--adapter sandwalk-fetch-exa` (optional `SANDWALK_EXA_LIVECRAWL`,
-  default `fallback`).
+- For blocked public articles, you can also try explicit remote API fetch
+  adapters: `--adapter sandwalk-fetch-jina` (works anonymously or with optional
+  `JINA_API_KEY`), `--adapter sandwalk-fetch-exa` (`EXA_API_KEY`, optional
+  `SANDWALK_EXA_LIVECRAWL`, default `fallback`),
+  `--adapter sandwalk-fetch-firecrawl` (`FIRECRAWL_API_KEY`, optional on custom
+  `SANDWALK_FIRECRAWL_ENDPOINT`), or `--adapter sandwalk-fetch-tavily`
+  (`TAVILY_API_KEY`, optional `SANDWALK_TAVILY_EXTRACT_DEPTH`: `basic` default
+  or `advanced`).
 - Passing `--browser-session` or `--headed` routes directly to
   `sandwalk-fetch-ixprobe` (skipping static `curl`/`scrim`). Inside a sandbox
   (such as `srt`), make sure the user started `ixprobe serve` on the host.

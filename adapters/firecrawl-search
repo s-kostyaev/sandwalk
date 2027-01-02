@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Sandwalk search adapter for the Firecrawl Search API (/v2/search)."""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_ENDPOINT = "https://api.firecrawl.dev"
+MAX_RESPONSE_BYTES = 1_048_576
+URL_RE = re.compile(r"^https?://")
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def fail(code: int, message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.exit(code)
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def clean_text(value: object, max_bytes: int) -> str:
+    if value is None:
+        return ""
+    text = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(value)).strip()
+    return truncate_utf8(text, max_bytes)
+
+
+def sanitize_detail(value: object, api_key: str, max_bytes: int = 200) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", value).strip()
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[redacted]")
+    return truncate_utf8(cleaned, max_bytes)
+
+
+def validate_origin(endpoint: str, label: str) -> urllib.parse.SplitResult:
+    if (
+        not endpoint
+        or len(endpoint.encode("utf-8")) > 512
+        or "\\" in endpoint
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in endpoint)
+    ):
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    try:
+        parsed = urllib.parse.urlsplit(endpoint)
+        port = parsed.port
+    except ValueError:
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and not (1 <= port <= 65535))
+    ):
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    return parsed
+
+
+def is_firecrawl_cloud(parsed: urllib.parse.SplitResult) -> bool:
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    port = parsed.port
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return scheme == "https" and host == "api.firecrawl.dev" and effective_port == 443
+
+
+def parse_request() -> tuple[str, int]:
+    try:
+        payload = json.loads(sys.stdin.read())
+    except Exception:
+        fail(64, "invalid search request JSON")
+    if not isinstance(payload, dict):
+        fail(64, "search request must be a JSON object")
+    if payload.get("protocol") != "sandwalk.search.v1":
+        fail(64, "unsupported search protocol")
+    query = payload.get("query")
+    if not isinstance(query, str) or not query or len(query.encode("utf-8")) > 2048:
+        fail(64, "search query must contain between 1 and 2048 bytes")
+    limit = payload.get("limit", 10)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 25):
+        fail(64, "search limit must be an integer between 1 and 25")
+    return query, limit
+
+
+def extract_snippet(item: dict) -> str:
+    highlights = item.get("highlights")
+    if isinstance(highlights, list):
+        parts = [
+            entry.strip()
+            for entry in highlights
+            if isinstance(entry, str) and entry.strip()
+        ]
+        if parts:
+            return clean_text(" ".join(parts), 1000)
+    elif isinstance(highlights, str) and highlights.strip():
+        return clean_text(highlights, 1000)
+
+    description = item.get("description")
+    if isinstance(description, str) and description.strip():
+        return clean_text(description, 1000)
+
+    markdown = item.get("markdown")
+    if isinstance(markdown, str) and markdown.strip():
+        return clean_text(markdown, 1000)
+
+    return ""
+
+
+def main() -> None:
+    endpoint = os.environ.get("SANDWALK_FIRECRAWL_ENDPOINT", "").strip() or DEFAULT_ENDPOINT
+    parsed_endpoint = validate_origin(endpoint, "Firecrawl")
+
+    api_key = os.environ.get("FIRECRAWL_API_KEY", "").strip()
+    if is_firecrawl_cloud(parsed_endpoint) and not api_key:
+        fail(
+            64,
+            "FIRECRAWL_API_KEY is not set; get an API key at https://www.firecrawl.dev or set SANDWALK_FIRECRAWL_ENDPOINT for a self-hosted instance",
+        )
+
+    query, limit = parse_request()
+
+    body = json.dumps(
+        {
+            "query": query,
+            "limit": limit,
+        }
+    ).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "sandwalk-search-firecrawl/1",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    req = urllib.request.Request(
+        f"{endpoint}/v2/search",
+        data=body,
+        headers=headers,
+        method="POST",
+    )
+    opener = urllib.request.build_opener(NoRedirectHandler)
+    try:
+        with opener.open(req, timeout=20) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        fail(69, f"Firecrawl API request failed with HTTP {code}")
+    except Exception:
+        fail(69, "Firecrawl API request failed")
+
+    if len(raw) > MAX_RESPONSE_BYTES:
+        fail(69, "Firecrawl API response exceeds 1 MiB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        fail(69, "invalid Firecrawl API JSON response")
+    if not isinstance(data, dict):
+        fail(69, "invalid Firecrawl API response shape")
+
+    if data.get("success") is not True:
+        detail = sanitize_detail(data.get("error") or data.get("message") or "", api_key)
+        if detail:
+            fail(69, f"Firecrawl search failed: {detail}")
+        fail(69, "Firecrawl search failed")
+
+    raw_items = data.get("data")
+    if raw_items is None:
+        items: list = []
+    elif isinstance(raw_items, list):
+        items = raw_items
+    elif isinstance(raw_items, dict):
+        web_items = raw_items.get("web", [])
+        if web_items is None:
+            items = []
+        elif isinstance(web_items, list):
+            items = web_items
+        else:
+            fail(69, "invalid Firecrawl API web results shape")
+    else:
+        fail(69, "invalid Firecrawl API data shape")
+
+    results: list[dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not URL_RE.match(url.strip()):
+            continue
+        url = truncate_utf8(url.strip(), 2048)
+        if not URL_RE.match(url):
+            continue
+        title = clean_text(item.get("title") or "Untitled", 500) or "Untitled"
+        snippet = extract_snippet(item)
+        results.append({"url": url, "title": title, "snippet": snippet})
+        if len(results) >= limit:
+            break
+
+    envelope = {
+        "protocol": "sandwalk.search-results.v1",
+        "adapter": {
+            "name": "firecrawl",
+            "protocol_version": 1,
+            "endpoint_origin": endpoint,
+        },
+        "results": results,
+    }
+    sys.stdout.write(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()

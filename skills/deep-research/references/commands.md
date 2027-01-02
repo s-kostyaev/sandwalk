@@ -47,8 +47,9 @@ sandwalk search --slug <slug> --claim <claim_id> --query <query> \
 sandwalk search --slug <slug> --claim <claim_id> --query <query> \
   --adapter sandwalk-search-texiq [--limit 10]
 sandwalk search --slug <slug> --claim <claim_id> --query <query> \
-  --adapter sandwalk-search-exa|sandwalk-search-tavily|sandwalk-search-serper [--limit 10]
-sandwalk fetch --slug <slug> --claim <claim_id> <hit_id>
+  --adapter sandwalk-search-exa|sandwalk-search-brave|sandwalk-search-tavily|sandwalk-search-serper|sandwalk-search-firecrawl|sandwalk-search-kagi [--limit 10]
+sandwalk fetch --slug <slug> --claim <claim_id> <hit_id> \
+  [--adapter sandwalk-fetch-exa|sandwalk-fetch-firecrawl|sandwalk-fetch-jina|sandwalk-fetch-tavily]
 sandwalk excerpt create --slug <slug> --claim <claim_id> \
   --snapshot <snapshot_id> --lines <first:last>
 sandwalk visual create --slug <slug> --claim <claim_id> \

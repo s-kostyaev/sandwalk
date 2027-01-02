@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Sandwalk search adapter for the Kagi Search API (/api/v0/search)."""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_ENDPOINT = "https://kagi.com"
+MAX_RESPONSE_BYTES = 1_048_576
+URL_RE = re.compile(r"^https?://")
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def fail(code: int, message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.exit(code)
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def clean_text(value: object, max_bytes: int) -> str:
+    if value is None:
+        return ""
+    text = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(value)).strip()
+    return truncate_utf8(text, max_bytes)
+
+
+def sanitize_detail(value: object, api_key: str, max_bytes: int = 200) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", value).strip()
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[redacted]")
+    return truncate_utf8(cleaned, max_bytes)
+
+
+def validate_origin(endpoint: str, label: str) -> urllib.parse.SplitResult:
+    if (
+        not endpoint
+        or len(endpoint.encode("utf-8")) > 512
+        or "\\" in endpoint
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in endpoint)
+    ):
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    try:
+        parsed = urllib.parse.urlsplit(endpoint)
+        port = parsed.port
+    except ValueError:
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and not (1 <= port <= 65535))
+    ):
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    return parsed
+
+
+def parse_request() -> tuple[str, int]:
+    try:
+        payload = json.loads(sys.stdin.read())
+    except Exception:
+        fail(64, "invalid search request JSON")
+    if not isinstance(payload, dict):
+        fail(64, "search request must be a JSON object")
+    if payload.get("protocol") != "sandwalk.search.v1":
+        fail(64, "unsupported search protocol")
+    query = payload.get("query")
+    if not isinstance(query, str) or not query or len(query.encode("utf-8")) > 2048:
+        fail(64, "search query must contain between 1 and 2048 bytes")
+    limit = payload.get("limit", 10)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 25):
+        fail(64, "search limit must be an integer between 1 and 25")
+    return query, limit
+
+
+def check_errors(data: dict, api_key: str) -> None:
+    errors = data.get("error")
+    if errors is None:
+        return
+    if not isinstance(errors, list):
+        fail(69, "Kagi API returned an unexpected error payload")
+    if not errors:
+        return
+    parts: list[str] = []
+    for err in errors:
+        if isinstance(err, dict):
+            piece: list[str] = []
+            code = err.get("code")
+            if isinstance(code, int) and not isinstance(code, bool):
+                piece.append(f"code {code}")
+            msg = sanitize_detail(err.get("msg"), api_key, 120)
+            if msg:
+                piece.append(msg)
+            if piece:
+                parts.append(": ".join(piece))
+        elif isinstance(err, str):
+            msg = sanitize_detail(err, api_key, 120)
+            if msg:
+                parts.append(msg)
+    detail = "; ".join(parts) if parts else "API returned an error"
+    fail(69, f"Kagi API error: {truncate_utf8(detail, 240)}")
+
+
+def main() -> None:
+    api_key = os.environ.get("KAGI_API_KEY", "").strip()
+    if not api_key:
+        fail(
+            64,
+            "KAGI_API_KEY is not set; create an API token at https://kagi.com/settings?p=api",
+        )
+    endpoint = os.environ.get("SANDWALK_KAGI_ENDPOINT", "").strip() or DEFAULT_ENDPOINT
+    validate_origin(endpoint, "Kagi")
+
+    query, limit = parse_request()
+
+    params = urllib.parse.urlencode({"q": query, "limit": limit})
+    req = urllib.request.Request(
+        f"{endpoint}/api/v0/search?{params}",
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bot {api_key}",
+            "User-Agent": "sandwalk-search-kagi/1",
+        },
+        method="GET",
+    )
+    opener = urllib.request.build_opener(NoRedirectHandler)
+    try:
+        with opener.open(req, timeout=20) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        fail(69, f"Kagi API request failed with HTTP {code}")
+    except Exception:
+        fail(69, "Kagi API request failed")
+
+    if len(raw) > MAX_RESPONSE_BYTES:
+        fail(69, "Kagi API response exceeds 1 MiB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        fail(69, "invalid Kagi API JSON response")
+    if not isinstance(data, dict):
+        fail(69, "invalid Kagi API response shape")
+
+    check_errors(data, api_key)
+
+    items = data.get("data")
+    if not isinstance(items, list):
+        fail(69, "invalid Kagi API data shape")
+
+    results: list[dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("t")
+        if not isinstance(item_type, int) or isinstance(item_type, bool) or item_type != 0:
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not URL_RE.match(url.strip()):
+            continue
+        url = truncate_utf8(url.strip(), 2048)
+        if not URL_RE.match(url):
+            continue
+        title = clean_text(item.get("title") or "Untitled", 500) or "Untitled"
+        snippet = clean_text(item.get("snippet") or "", 1000)
+        results.append({"url": url, "title": title, "snippet": snippet})
+        if len(results) >= limit:
+            break
+
+    envelope = {
+        "protocol": "sandwalk.search-results.v1",
+        "adapter": {
+            "name": "kagi",
+            "protocol_version": 1,
+            "endpoint_origin": endpoint,
+        },
+        "results": results,
+    }
+    sys.stdout.write(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()
