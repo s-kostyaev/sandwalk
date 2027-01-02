@@ -194,6 +194,8 @@ request_count=$(jq '.request_count // 0' "$metadata")
 ixprobe_version=$(jq -r '.ixprobe_version // "0.1.0"' "$metadata")
 chromium_version=$(jq -r '.chromium_version // "Chrome"' "$metadata")
 wait_profile=$(jq -r '.wait_profile // "load+network-quiet-v1"' "$metadata")
+locale=$(jq -r '.locale // "en-US"' "$metadata")
+timezone=$(jq -r '.timezone // "UTC"' "$metadata")
 mq_version=$(mq --version | sed -n '1{s/"/\\"/g;p;}')
 pandoc_version=$(pandoc --version | sed -n '1{s/"/\\"/g;p;}')
 
@@ -215,6 +217,8 @@ jq -n \
   --arg pandoc_version "$pandoc_version" \
   --arg mq_version "$mq_version" \
   --arg wait_profile "$wait_profile" \
+  --arg locale "$locale" \
+  --arg timezone "$timezone" \
   --arg browser_session "$browser_session" \
   --argjson browser_headed "$browser_headed" \
   --argjson status "$status" \
@@ -247,8 +251,8 @@ jq -n \
       visible_text_characters: $visible_text_characters,
       request_count: $request_count,
       viewport: {width: 1440, height: 900},
-      locale: "en-US",
-      timezone: "UTC",
+      locale: $locale,
+      timezone: $timezone,
       wait_profile: $wait_profile,
       headed: $browser_headed
     } + (if ($browser_session | length) > 0 then {session: $browser_session} else {} end)),

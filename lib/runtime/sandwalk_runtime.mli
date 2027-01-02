@@ -84,6 +84,7 @@ end
 
 module File_digest : sig
   val sha256 : path:string -> string Deferred.Or_error.t
+  val sha256_string : string -> string Deferred.Or_error.t
 end
 
 module Adapter : sig

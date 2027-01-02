@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Sandwalk fetch adapter for the Exa Contents API."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEFAULT_ENDPOINT = "https://api.exa.ai"
+VALID_LIVECRAWL = ("never", "fallback", "always", "preferred", "auto")
+EXTRACTION_PROFILE = "exa-contents-text-v1"
+MAX_RESPONSE_BYTES = 10_485_760
+ORIGIN_RE = re.compile(r"^https?://[^/@?#\s]+$")
+URL_RE = re.compile(r"^https?://")
+HEADING_RE = re.compile(r"^#{1,6}[ \t]+\S")
+
+
+def fail(code: int, message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.exit(code)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_request() -> tuple[str, Path]:
+    try:
+        payload = json.loads(sys.stdin.read())
+    except Exception:
+        fail(64, "invalid fetch request JSON")
+    if not isinstance(payload, dict):
+        fail(64, "fetch request must be a JSON object")
+    if payload.get("protocol") != "sandwalk.fetch.v1":
+        fail(64, "unsupported fetch protocol")
+    url = payload.get("url")
+    if (
+        not isinstance(url, str)
+        or not url.strip()
+        or len(url.encode("utf-8")) > 2048
+        or not URL_RE.match(url.strip())
+    ):
+        fail(64, "fetch URL must use HTTP or HTTPS")
+    output_dir = payload.get("output_directory")
+    if not isinstance(output_dir, str) or not output_dir.strip():
+        fail(64, "fetch output directory must not be empty")
+    return url.strip(), Path(output_dir)
+
+
+def run_mq(args: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["mq", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except FileNotFoundError:
+        fail(69, "mq is unavailable; install mq")
+    except subprocess.TimeoutExpired:
+        fail(75, "mq queryability check timed out")
+
+
+def clean_title(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = re.sub(r"[\r\n\t]+", " ", value).strip()
+    return cleaned
+
+
+def normalize_markdown(text: str, title: str) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return ""
+    first_nonempty = ""
+    for line in normalized.splitlines():
+        stripped = line.strip()
+        if stripped:
+            first_nonempty = stripped
+            break
+    if title and not HEADING_RE.match(first_nonempty):
+        return f"# {title}\n\n{normalized}\n"
+    return f"{normalized}\n"
+
+
+def check_statuses(data: dict) -> None:
+    statuses = data.get("statuses")
+    if not isinstance(statuses, list):
+        return
+    for entry in statuses:
+        if not isinstance(entry, dict):
+            continue
+        status = entry.get("status")
+        if status == "error":
+            err = entry.get("error")
+            parts: list[str] = []
+            if isinstance(err, dict):
+                tag = err.get("tag")
+                http_code = err.get("httpStatusCode")
+                if isinstance(tag, str) and tag.strip():
+                    parts.append(tag.strip())
+                if isinstance(http_code, int) and not isinstance(http_code, bool):
+                    parts.append(f"HTTP {http_code}")
+            detail = " ".join(parts) if parts else "unknown crawl error"
+            fail(65, f"Exa Contents failed for target URL: {detail}")
+
+
+def main() -> None:
+    api_key = os.environ.get("EXA_API_KEY", "").strip()
+    if not api_key:
+        fail(
+            64,
+            "EXA_API_KEY is not set; get a free key at https://dashboard.exa.ai/api-keys",
+        )
+    endpoint = os.environ.get("SANDWALK_EXA_ENDPOINT", DEFAULT_ENDPOINT).strip()
+    if not endpoint or len(endpoint.encode("utf-8")) > 512 or not ORIGIN_RE.match(endpoint):
+        fail(64, "Exa endpoint must be an HTTP(S) origin")
+    livecrawl = os.environ.get("SANDWALK_EXA_LIVECRAWL", "fallback").strip()
+    if livecrawl not in VALID_LIVECRAWL:
+        fail(
+            64,
+            f"invalid SANDWALK_EXA_LIVECRAWL: expected one of {', '.join(VALID_LIVECRAWL)}",
+        )
+
+    url, output_dir = parse_request()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_dir / "manifest.json"
+    manifest_tmp = output_dir / "manifest.json.tmp"
+    original_path = output_dir / "original.json"
+    document_path = output_dir / "document.md"
+    for stale in (manifest_path, manifest_tmp):
+        try:
+            stale.unlink()
+        except FileNotFoundError:
+            pass
+
+    body = json.dumps(
+        {
+            "urls": [url],
+            "text": True,
+            "livecrawl": livecrawl,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{endpoint}/contents",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "x-api-key": api_key,
+            "User-Agent": "sandwalk-fetch-exa/1",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        fail(69, f"Exa Contents API request failed with HTTP {exc.code}")
+    except Exception:
+        fail(69, "Exa Contents API request failed")
+
+    if len(raw) > MAX_RESPONSE_BYTES:
+        fail(69, "Exa Contents API response exceeds 10 MiB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        fail(69, "invalid Exa Contents API JSON response")
+    if not isinstance(data, dict):
+        fail(69, "invalid Exa Contents API response shape")
+
+    check_statuses(data)
+
+    results = data.get("results")
+    if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+        fail(65, "Exa Contents returned no document for target URL")
+
+    item = results[0]
+    raw_text = item.get("text")
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        fail(65, "Exa Contents returned empty document text")
+
+    title = clean_title(item.get("title"))
+    markdown = normalize_markdown(raw_text, title)
+    if not markdown.strip():
+        fail(65, "Exa Contents produced an empty Markdown document")
+
+    final_url = url
+    returned_url = item.get("url")
+    if (
+        isinstance(returned_url, str)
+        and URL_RE.match(returned_url.strip())
+        and len(returned_url.strip().encode("utf-8")) <= 2048
+    ):
+        final_url = returned_url.strip()
+
+    sanitized_json = (
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    original_path.write_bytes(sanitized_json)
+
+    markdown_bytes = markdown.encode("utf-8")
+    document_path.write_bytes(markdown_bytes)
+
+    mq_check = run_mq([str(document_path), ".tree"])
+    if mq_check.returncode != 0:
+        fail(65, "Exa Contents document failed mq queryability check")
+
+    mq_ver_proc = run_mq(["--version"])
+    mq_version = (
+        mq_ver_proc.stdout.splitlines()[0].strip()
+        if mq_ver_proc.returncode == 0 and mq_ver_proc.stdout.strip()
+        else "unknown"
+    )
+
+    input_sha256 = sha256_bytes(sanitized_json)
+    markdown_sha256 = sha256_bytes(markdown_bytes)
+    config_sha256 = sha256_bytes(
+        f"exa-contents\n{endpoint}\n{livecrawl}\n{EXTRACTION_PROFILE}\n".encode("utf-8")
+    )
+
+    manifest = {
+        "protocol": "sandwalk.fetch-manifest.v1",
+        "adapter": {
+            "name": "exa-contents",
+            "protocol_version": 1,
+            "extraction_profile": EXTRACTION_PROFILE,
+            "livecrawl": livecrawl,
+            "endpoint_origin": endpoint,
+            "mq_version": mq_version,
+        },
+        "requested_url": url,
+        "final_url": final_url,
+        "document_media_type": "text/markdown",
+        "hashes": {
+            "input_sha256": input_sha256,
+            "normalized_document_sha256": markdown_sha256,
+            "sanitized_configuration_sha256": config_sha256,
+        },
+        "artifacts": {
+            "document": "document.md",
+            "original": "original.json",
+        },
+        "queryability_check": {
+            "tool": "mq",
+            "query": ".tree",
+            "ok": True,
+        },
+    }
+    manifest_tmp.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    os.replace(manifest_tmp, manifest_path)
+
+    result = {
+        "protocol": "sandwalk.fetch-result.v1",
+        "manifest": str(manifest_path),
+    }
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()

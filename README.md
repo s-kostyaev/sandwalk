@@ -21,15 +21,17 @@ for complex PDFs and rich formats.
 Remote PDFs use the same normalization path. arXiv snapshots prefer the
 structured HTML article for agents while always retaining the matching
 versioned PDF for readers, with PDF-to-Docling fallback when HTML fails its
-quality gate. The default web dispatcher falls back directly to
-[`ixprobe`](https://github.com/s-kostyaev/ixprobe) (native OCaml CDP over
-system Chrome/Chromium/Brave) for JavaScript application shells, bot
-challenges, and non-PDF transport failures; browser challenge, login, paywall,
-and HTTP-error pages are rejected. Passing `--browser-session <slug>` or
-`--headed` routes directly to `ixprobe` for persistent logins (via
-`ixprobe handoff`) or bot-sensitive pages. Lightweight `scrim` rendering
-remains available as an explicit `--adapter sandwalk-fetch-scrim` option for
-browserless environments.
+quality gate. The default web dispatcher paces same-host requests, enforces HTTP `429` host
+cooldowns without escalating `429`/`404`/`410` to a browser, and falls back
+directly to [`ixprobe`](https://github.com/s-kostyaev/ixprobe) (native OCaml
+CDP over system Chrome/Chromium/Brave) for JavaScript application shells, bot
+challenges, and other non-PDF transport failures (recording a short host
+JS-shell hint for non-PDF follow-ups); browser challenge, login, paywall, and
+HTTP-error pages are rejected. Passing `--browser-session <slug>` or `--headed`
+routes directly to `ixprobe` for persistent logins (via `ixprobe handoff`) or
+bot-sensitive pages. Lightweight `scrim` rendering remains available as an
+explicit `--adapter sandwalk-fetch-scrim` option for browserless environments,
+and `sandwalk-fetch-exa` provides an explicit Exa Contents API fetch option.
 YouTube snapshots use real source chapters when present and
 otherwise retain a flat timestamped `transcript.txt`; the latter is never
 disguised as Markdown. The YouTube adapter requires `yt-dlp` and downloads
@@ -56,11 +58,14 @@ swq fetch "https://example.org/article"
 `swq search` defaults to `SANDWALK_SEARCH_ADAPTER` or `sandwalk-search-searxng`
 (the same default as `sandwalk`), and supports `sandwalk-search-exa` (with
 `EXA_API_KEY` and optional `SANDWALK_EXA_TYPE`, default `auto`),
-`sandwalk-search-tavily`, `sandwalk-search-serper`, `sandwalk-search-ddgr`,
-`sandwalk-search-texiq`, `--source-root` (`ugrep+`), and `--source-index`
-(`qmd`). `swq fetch` validates the fetched manifest and SHA-256 and returns
-`document_path` and `document_media_type` instead of dumping the document body
-to stdout.
+`sandwalk-search-brave` (with `BRAVE_API_KEY` and optional `SANDWALK_BRAVE_MODE`:
+`web` or `llm-context`), `sandwalk-search-tavily`, `sandwalk-search-serper`,
+`sandwalk-search-ddgr`, `sandwalk-search-texiq`, `--source-root` (`ugrep+`),
+and `--source-index` (`qmd`). `swq fetch` validates the fetched manifest and
+SHA-256, caches default (non-`--out-dir`) fetches with a 30-minute TTL
+(`--cache-ttl <seconds>` / `SWQ_CACHE_TTL`, or `--no-cache`), and returns
+`document_path`, `document_media_type`, and `cached` instead of dumping the
+document body to stdout.
 
 ## Normalizer choice
 
@@ -140,10 +145,13 @@ type is used:
 - `ddgr` for the explicit fallback web-search adapter. Sandwalk does not fall
   back to ddgr automatically when SearXNG fails.
 - Optional API-backed web-search adapters (`sandwalk-search-exa`,
-  `sandwalk-search-tavily`, and `sandwalk-search-serper`), requiring
-  `EXA_API_KEY`, `TAVILY_API_KEY`, or `SERPER_API_KEY` respectively. Select one
-  per call with `--adapter` or make it the default web-search adapter for
-  `sandwalk search` and `sandwalk apply` by setting `SANDWALK_SEARCH_ADAPTER`.
+  `sandwalk-search-brave`, `sandwalk-search-tavily`, and
+  `sandwalk-search-serper`), requiring `EXA_API_KEY`, `BRAVE_API_KEY`,
+  `TAVILY_API_KEY`, or `SERPER_API_KEY` respectively. Select one per call with
+  `--adapter` or make it the default web-search adapter for `sandwalk search`
+  and `sandwalk apply` by setting `SANDWALK_SEARCH_ADAPTER`. Optional API-backed
+  web fetching is also available via `--adapter sandwalk-fetch-exa`
+  (`EXA_API_KEY`, optional `SANDWALK_EXA_LIVECRAWL`, default `fallback`).
 - [`texiq`](https://github.com/s-kostyaev/texiq) for local GNU Info and active
   Emacs Info manuals. Search with `--adapter sandwalk-search-texiq`; matching
   `info://texiq/` hits select `sandwalk-fetch-texiq` automatically.
@@ -237,10 +245,12 @@ sandwalk search-service start \
 External authentication is intentionally not supported in the first version.
 The main environment overrides are `SANDWALK_SEARXNG_MODE`,
 `SANDWALK_SEARXNG_URL`, `SANDWALK_SEARXNG_IDLE_TIMEOUT`,
-`SANDWALK_SEARXNG_HOST_PORT`, `SANDWALK_SEARXNG_LANGUAGE`, and
-`SANDWALK_SEARXNG_SAFE_SEARCH`; see `sandwalk search-service start -help` for
-the matching flags and advanced settings. `stop` and `remove` normally wait
-for active searches; their `--force` flag may interrupt them.
+`SANDWALK_SEARXNG_HOST_PORT`, `SANDWALK_SEARXNG_LANGUAGE`,
+`SANDWALK_SEARXNG_SAFE_SEARCH`, and `SANDWALK_SEARXNG_MIN_INTERVAL_MS`
+(client-side search pacing in ms, default `1000`, `0` disables); see
+`sandwalk search-service start -help` for the matching flags and advanced
+settings. `stop` and `remove` normally wait for active searches; their `--force`
+flag may interrupt them.
 
 The default `research-v1` profile supports user engine `enable`/`disable`,
 `keep_only`, and advanced YAML configuration. Configuration precedence is

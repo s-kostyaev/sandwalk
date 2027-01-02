@@ -3,6 +3,28 @@
 Read the relevant section before searching or fetching non-web sources,
 building a local semantic index, or capturing rich-document page visuals.
 
+## Web search and fetch adapters
+
+The default web search adapter is `sandwalk-search-searxng` (with client-side
+pacing via `SANDWALK_SEARXNG_MIN_INTERVAL_MS`, default `1000`, `0` disables).
+Optional API-backed web search adapters can be selected with `--adapter` or
+`SANDWALK_SEARCH_ADAPTER`: `sandwalk-search-exa` (`EXA_API_KEY`),
+`sandwalk-search-brave` (`BRAVE_API_KEY`; `SANDWALK_BRAVE_MODE` `web` or
+`llm-context`), `sandwalk-search-tavily` (`TAVILY_API_KEY`), and
+`sandwalk-search-serper` (`SERPER_API_KEY`).
+
+The default web fetch dispatcher (`sandwalk-fetch-web`) paces same-host
+requests (`SANDWALK_HOST_MIN_INTERVAL_MS`, default `500`), enforces HTTP `429`
+host cooldowns (`SANDWALK_HOST_COOLDOWN_MAX_SECONDS`, default `120`), and does
+not escalate HTTP `429`, `404`, or `410` to `ixprobe`. After a successful
+`html-application-shell` or `javascript-required` fallback to `ixprobe`, it
+caches a short host JS-shell hint (`SANDWALK_HOST_JS_HINT_TTL_SECONDS`, default
+`600`) so non-PDF follow-ups to the same host skip `curl`; `.pdf` URLs always
+remain on `curl-pandoc` + Docling. Explicit `--adapter sandwalk-fetch-exa`
+retrieves normalized Markdown through Exa's `/contents` API (`EXA_API_KEY`,
+optional `SANDWALK_EXA_LIVECRAWL`, default `fallback`), and
+`--adapter sandwalk-fetch-scrim` remains available for browserless environments.
+
 ## GNU Info manuals
 
 For installed GNU Info or active Emacs Info manuals, run `sandwalk search` with

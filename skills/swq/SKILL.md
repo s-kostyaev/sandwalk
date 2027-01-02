@@ -1,6 +1,6 @@
 ---
 name: swq
-description: Run quick, stateless web, local-document, or GNU Info searches and single-page fetches via the `swq` CLI over Sandwalk adapters (SearXNG by default, or Exa/Tavily/Serper/ddgr/texiq/ugrep+/qmd). Use for ad-hoc lookup and page reading when you do NOT need a durable `deep-research` workspace, provenance database, or reviewed report.
+description: Run quick, stateless web, local-document, or GNU Info searches and single-page fetches via the `swq` CLI over Sandwalk adapters (SearXNG by default, or Exa/Brave/Tavily/Serper/ddgr/texiq/ugrep+/qmd). Use for ad-hoc lookup and page reading when you do NOT need a durable `deep-research` workspace, provenance database, or reviewed report.
 ---
 
 # swq
@@ -33,8 +33,13 @@ Common overrides:
   accepts `auto`, `lite`, `neural`, `keyword`, `fast`, `deep`):
   `SANDWALK_SEARCH_ADAPTER=sandwalk-search-exa swq search "<query>"` or
   `swq search "<query>" --adapter sandwalk-search-exa`
+- **Brave** (requires `BRAVE_API_KEY`; optional `SANDWALK_BRAVE_MODE`: `web`
+  default or `llm-context`):
+  `swq search "<query>" --adapter sandwalk-search-brave`
 - **Tavily / Serper**: set `TAVILY_API_KEY` / `SERPER_API_KEY` and select
   `sandwalk-search-tavily` / `sandwalk-search-serper`.
+- **SearXNG pacing**: `sandwalk-search-searxng` paces requests by
+  `SANDWALK_SEARXNG_MIN_INTERVAL_MS` (default `1000`, `0` disables).
 - **GNU Info (`texiq`)**: `swq search "<query>" --adapter sandwalk-search-texiq`
   (add `--source-root <info-dir>` only when an explicit Info directory is
   needed).
@@ -50,7 +55,7 @@ it as the full content of a page.
 ## Fetch and inspect
 
 ```console
-swq fetch "<url-or-locator>" [--out-dir <empty-or-new-dir>] [--source-root <dir>] [--adapter <executable>] [--browser-session <slug>] [--headed]
+swq fetch "<url-or-locator>" [--out-dir <empty-or-new-dir>] [--source-root <dir>] [--adapter <executable>] [--browser-session <slug>] [--headed] [--no-cache] [--cache-ttl <seconds>]
 ```
 
 Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
@@ -59,9 +64,12 @@ Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
 - `qmd://...` → `sandwalk-fetch-qmd`
 - `file://...` → `sandwalk-fetch-file`
 - YouTube URLs → `sandwalk-fetch-youtube`
-- `http://` / `https://` → `sandwalk-fetch-web` (curl/pandoc with bounded
-  `ixprobe` JS fallback, and Docling for PDFs; `--adapter sandwalk-fetch-scrim`
-  remains available explicitly for browserless environments)
+- `http://` / `https://` → `sandwalk-fetch-web` (per-host pacing & `429`
+  cooldowns, `curl`/`pandoc` with bounded `ixprobe` JS fallback and short
+  non-PDF host JS-shell hints, and Docling for PDFs; HTTP `429`/`404`/`410` do
+  not escalate to `ixprobe`; `--adapter sandwalk-fetch-exa` for Exa Contents
+  API and `--adapter sandwalk-fetch-scrim` for browserless JS rendering remain
+  available explicitly)
 
 When a page requires user login or blocks headless browsers (for example
 returning HTTP `403` / `bot-challenge` or `login-wall`):
@@ -72,13 +80,20 @@ returning HTTP `403` / `bot-challenge` or `login-wall`):
   `ixprobe handoff --session <slug> --url "<login-url>"` and confirm, then
   fetch with that persistent session:
   `swq fetch "<url>" --browser-session <slug> [--headed]`
+- For blocked public articles when `EXA_API_KEY` is configured, you can also
+  try `--adapter sandwalk-fetch-exa` (optional `SANDWALK_EXA_LIVECRAWL`,
+  default `fallback`).
 - Passing `--browser-session` or `--headed` routes directly to
   `sandwalk-fetch-ixprobe` (skipping static `curl`/`scrim`). Inside a sandbox
   (such as `srt`), make sure the user started `ixprobe serve` on the host.
 
-When `--out-dir` is omitted, artifacts are written to a fresh directory under
-`SWQ_CACHE_DIR`, `XDG_CACHE_HOME/swq`, or the platform cache directory
-(`~/Library/Caches/swq` on macOS, `~/.cache/swq` on Linux).
+When `--out-dir` is omitted, `swq fetch` uses a TTL URL cache (default `1800`s,
+configurable via `--cache-ttl <seconds>` or `SWQ_CACHE_TTL`; pass `--no-cache`
+or `--cache-ttl 0` to bypass cache reads) stored under
+`<swq-cache-dir>/url-cache/` (`SWQ_CACHE_DIR`, `XDG_CACHE_HOME/swq`,
+`~/Library/Caches/swq` on macOS, or `~/.cache/swq` on Linux). Cache hits
+reverify the manifest and primary document SHA-256 and return `"cached": true`;
+fresh fetches write into a fresh cache directory and return `"cached": false`.
 
 `swq fetch` verifies the manifest and primary document SHA-256 and returns
 pointers rather than printing the document body to stdout:
@@ -86,7 +101,7 @@ pointers rather than printing the document body to stdout:
 - `document_path`: path to the normalized primary document
 - `document_media_type`: `text/markdown` or `text/plain`
 - `document_bytes`, `document_sha256`, `final_url`, `manifest_path`,
-  `structure_path`
+  `structure_path`, `cached`
 
 Inspect the returned file according to its declared media type:
 
