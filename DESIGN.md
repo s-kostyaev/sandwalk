@@ -380,13 +380,25 @@ adapter unless overridden by `SANDWALK_SEARCH_ADAPTER` or an explicit
 `--adapter`. It talks to a user-owned SearXNG service through the same versioned
 JSON protocol and never exposes the service's raw response to the agent. The
 service may be managed by Sandwalk or supplied as an external endpoint.
+`sandwalk-search-searxng` applies lightweight client-side pacing between
+requests (`SANDWALK_SEARXNG_MIN_INTERVAL_MS`, default `1000`, `0` disables)
+using a file-locked timestamp guard to avoid hammering upstream engines.
 
 Optional API-backed web search connectors (`sandwalk-search-exa`,
-`sandwalk-search-tavily`, and `sandwalk-search-serper`) implement the same
-`sandwalk.search.v1` / `sandwalk.search-results.v1` protocol using
-`EXA_API_KEY`, `TAVILY_API_KEY`, or `SERPER_API_KEY` from the process
-environment. They record only sanitized non-secret provenance (`name`,
-`protocol_version`, optional `mode`, and `endpoint_origin`).
+`sandwalk-search-brave`, `sandwalk-search-tavily`, and `sandwalk-search-serper`)
+implement the same `sandwalk.search.v1` / `sandwalk.search-results.v1` protocol
+using `EXA_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, or `SERPER_API_KEY`
+from the process environment. `sandwalk-search-brave` supports both `web`
+(default) and `llm-context` modes via `SANDWALK_BRAVE_MODE`. They record only
+sanitized non-secret provenance (`name`, `protocol_version`, optional `mode`,
+and `endpoint_origin`).
+
+Optional API-backed web fetching is available explicitly via
+`sandwalk-fetch-exa` (using `EXA_API_KEY`, optional `SANDWALK_EXA_ENDPOINT`,
+and `SANDWALK_EXA_LIVECRAWL`, defaulting to `fallback`). It calls Exa's
+`/contents` endpoint, retains the sanitized JSON response as `original.json`,
+publishes `mq`-validated `document.md` (`text/markdown`), and emits a standard
+`sandwalk.fetch-manifest.v1` manifest.
 
 The bundled ddgr connector remains available only as an explicit fallback:
 callers must select it with `--adapter sandwalk-search-ddgr` (or the
@@ -411,12 +423,20 @@ guards:
   `ok`/`result` envelope with adapter metadata and ranked hits.
 - `swq fetch` accepts a URL or supported locator (`http://`, `https://`,
   `file://`, `info://texiq/`, `qmd://`), optional `--out-dir` (must be empty or
-  not yet exist), optional `--source-root`, and optional `--adapter`. When
-  `--out-dir` is omitted, it creates a fresh directory under `SWQ_CACHE_DIR`,
-  `XDG_CACHE_HOME/swq`, or the platform cache directory, and removes that owned
-  directory on failure. It verifies the manifest and primary document SHA-256
-  and returns artifact paths and media type rather than printing the document
-  body.
+  not yet exist), optional `--source-root`, optional `--adapter`, optional
+  `--browser-session` / `--headed`, and optional `--no-cache` / `--cache-ttl
+  <seconds>` (default `1800` or `SWQ_CACHE_TTL`; `0` disables cache reads).
+  When `--out-dir` is omitted, `swq fetch` checks an atomic per-key TTL pointer
+  under `<swq-cache-dir>/url-cache/<sha256>.json` keyed by
+  `(url, adapter, browser_session, browser_headed, source_root)` and revalidates
+  the cached directory, manifest, primary document, and SHA-256 before returning
+  `"cached": true`; missing, expired, or corrupt cache entries transparently
+  re-fetch into a fresh directory under `SWQ_CACHE_DIR`, `XDG_CACHE_HOME/swq`,
+  or the platform cache directory, removing that owned directory on failure and
+  returning `"cached": false`. This URL cache applies only to stateless `swq`
+  and never alters `sandwalk` workspace immutable snapshots. `swq fetch`
+  verifies the manifest and primary document SHA-256 and returns artifact paths
+  and media type rather than printing the document body.
 
 `swq` is distinct from the internal `sandwalk-search-*` and `sandwalk-fetch-*`
 adapter executables and is not used while the `deep-research` skill is active.
@@ -579,23 +599,38 @@ transport has explicit connection and total-request bounds; the adapter process
 has the same 15-minute outer timeout as a local document fetch because a remote
 PDF may require first-use model acquisition and CPU-only OCR.
 
-The default `sandwalk-fetch-web` connector is a bounded dispatcher. It first
-runs the curl connector because server-provided Markdown, static HTML, and PDFs
-are cheaper and preserve a response closer to the publisher's transport. It
-publishes that result directly when the normalized document contains semantic
-content. For a non-PDF transport failure, an HTML application shell, a
+The default `sandwalk-fetch-web` connector is a bounded dispatcher. Before
+contacting a host, it checks a per-host state file under
+`SANDWALK_HOST_STATE_DIR` (defaulting to `$XDG_CACHE_HOME/sandwalk/host-state`,
+`~/Library/Caches/sandwalk/host-state` on macOS, or
+`~/.cache/sandwalk/host-state` on Linux): active HTTP `429` cooldowns fail fast
+(exit `75`, target domain) without touching the network, and same-host requests
+are paced by at least `SANDWALK_HOST_MIN_INTERVAL_MS` (default `500`, `0`
+disables). It first runs the curl connector because server-provided Markdown,
+static HTML, and PDFs are cheaper and preserve a response closer to the
+publisher's transport. It publishes that result directly when the normalized
+document contains semantic content. HTTP `429` (rate-limited), `404`, and `410`
+responses never escalate to `ixprobe`: `429` records a host cooldown from
+`Retry-After` (default `30`s, clamped to `SANDWALK_HOST_COOLDOWN_MAX_SECONDS`,
+default `120`) and exits `75`; `404` and `410` exit `65`. For HTTP `403`,
+other non-PDF transport failures, an HTML application shell, a
 JavaScript-required notice, or a recognized bot-challenge document, it falls
-back directly to at most one attempt with `sandwalk-fetch-ixprobe`. PDF and
-other binary normalization failures and contract rejections (such as non-public
-URLs) never fall back to `ixprobe`. The selected manifest records whether
-fallback occurred and the bounded reason. A failed fallback does not publish
-the curl attempt's challenge or application shell as a snapshot (except when
-`ixprobe` is unavailable in the environment for a non-empty
-`html-application-shell` curl result). When the caller explicitly passes
-`--browser-session <slug>` or `--headed`, `sandwalk-fetch-web` bypasses static
-`curl` and dispatches directly to `sandwalk-fetch-ixprobe`. Lightweight `scrim`
-rendering (`sandwalk-fetch-scrim`) is not part of the default chain and remains
-available via explicit `--adapter sandwalk-fetch-scrim`.
+back directly to at most one attempt with `sandwalk-fetch-ixprobe`. When an
+`html-application-shell` or `javascript-required` fallback succeeds, `web-fetch`
+records a short-lived host JS-shell hint (`SANDWALK_HOST_JS_HINT_TTL_SECONDS`,
+default `600`, `0` disables) so subsequent non-PDF requests to that host within
+the TTL skip `curl` and dispatch directly to `ixprobe` (manifest fallback reason
+`host-js-hint`, `attempts: 1`); `.pdf` URLs always continue through
+`curl-pandoc` and Docling. PDF and other binary normalization failures and
+contract rejections (such as non-public URLs) never fall back to `ixprobe`. The
+selected manifest records whether fallback occurred and the bounded reason. A
+failed fallback does not publish the curl attempt's challenge or application
+shell as a snapshot (except when `ixprobe` is unavailable in the environment for
+a non-empty `html-application-shell` curl result). When the caller explicitly
+passes `--browser-session <slug>` or `--headed`, `sandwalk-fetch-web` bypasses
+static `curl` and dispatches directly to `sandwalk-fetch-ixprobe`. Lightweight
+`scrim` rendering (`sandwalk-fetch-scrim`) is not part of the default chain and
+remains available via explicit `--adapter sandwalk-fetch-scrim`.
 
 The `scrim` connector (`sandwalk-fetch-scrim` / `sandwalk-scrim-render`) drives
 a fresh ephemeral `scrim serve` JSONL session without cookies, credentials,

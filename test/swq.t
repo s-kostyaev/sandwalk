@@ -4,6 +4,10 @@ manifest SHA-256 verification.
 
 Default search uses sandwalk-search-searxng just like sandwalk:
 
+  $ export SANDWALK_HOST_STATE_DIR="$PWD/host-state"
+  $ export SANDWALK_HOST_MIN_INTERVAL_MS=0
+  $ export SANDWALK_SEARXNG_MIN_INTERVAL_MS=0
+
   $ PATH="$PWD/fakes:$PATH" SANDWALK_SEARXNG_STATE_DIRECTORY="$PWD/searx-state" \
   > swq search "default metasearch" --limit 1 | \
   > jq -c '{ok, query: .result.query, adapter: .result.adapter.name, count: .result.count, first: .result.results[0]}'
@@ -198,6 +202,180 @@ Invalid --browser-session slugs fail closed before running any adapter:
 
   $ swq fetch "https://example.test/members" --browser-session Bad_Slug | jq -c '{ok, code: .error.code}'
   {"ok":false,"code":"INVALID_BROWSER_SESSION"}
+
+Invalid --cache-ttl and SWQ_CACHE_TTL values fail closed:
+
+  $ swq fetch "https://example.test/ttl" --cache-ttl -5 | jq -c '{ok, code: .error.code}'
+  {"ok":false,"code":"INVALID_CACHE_TTL"}
+
+  $ SWQ_CACHE_TTL=not-a-number swq fetch "https://example.test/ttl" | jq -c '{ok, code: .error.code}'
+  {"ok":false,"code":"INVALID_CACHE_TTL"}
+
+Stateless TTL URL cache applies when --out-dir is omitted, verifies SHA-256 on
+hit, recovers from corruption, and isolates different adapters and flags:
+
+  $ cat > counting-fetch <<'EOF'
+  > #!/bin/sh
+  > set -eu
+  > request=$(cat)
+  > out=$(printf '%s' "$request" | jq -er '.output_directory')
+  > url=$(printf '%s' "$request" | jq -er '.url')
+  > count_file="${COUNT_FILE:?}"
+  > count=0
+  > [ -f "$count_file" ] && count=$(cat "$count_file")
+  > count=$((count + 1))
+  > printf '%s\n' "$count" >"$count_file"
+  > mkdir -p "$out"
+  > printf '# Cached Title %s\n\nBody %s.\n' "$count" "$count" >"$out/document.md"
+  > sha=$(shasum -a 256 "$out/document.md" | awk '{print $1}')
+  > jq -n --arg url "$url" --arg sha "$sha" '{
+  >   protocol: "sandwalk.fetch-manifest.v1",
+  >   final_url: $url,
+  >   document_media_type: "text/markdown",
+  >   hashes: {
+  >     input_sha256: $sha,
+  >     normalized_document_sha256: $sha
+  >   },
+  >   artifacts: { document: "document.md" },
+  >   queryability_check: { tool: "mq", query: ".tree", ok: true }
+  > }' >"$out/manifest.json"
+  > jq -nc --arg m "$out/manifest.json" '{protocol: "sandwalk.fetch-result.v1", manifest: $m}'
+  > EOF
+  $ chmod +x counting-fetch
+  $ cp counting-fetch counting-fetch-alt
+  $ chmod +x counting-fetch-alt
+
+  $ c1=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$c1" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/fetch.count"
+  1
+  $ dir1=$(printf '%s' "$c1" | jq -r '.result.output_directory')
+
+Second identical fetch hits the TTL cache without re-invoking the adapter:
+
+  $ c2=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$c2" | jq -c --arg d "$dir1" '{ok, cached: .result.cached, same_dir: (.result.output_directory == $d)}'
+  {"ok":true,"cached":true,"same_dir":true}
+  $ cat "$PWD/fetch.count"
+  1
+
+--no-cache and --cache-ttl 0 (or SWQ_CACHE_TTL=0) bypass cache reads:
+
+  $ c3=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch" --no-cache)
+  $ printf '%s\n' "$c3" | jq -c --arg d "$dir1" '{ok, cached: .result.cached, new_dir: (.result.output_directory != $d)}'
+  {"ok":true,"cached":false,"new_dir":true}
+  $ cat "$PWD/fetch.count"
+  2
+
+  $ c4=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch" --cache-ttl 0)
+  $ printf '%s\n' "$c4" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/fetch.count"
+  3
+
+  $ c5=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" SWQ_CACHE_TTL=0 \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$c5" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/fetch.count"
+  4
+
+Tampering with the cached document or cache pointer transparently re-fetches
+and refreshes the cache entry:
+
+  $ cached_doc=$(printf '%s' "$c5" | jq -r '.result.document_path')
+  $ printf 'tampered!\n' >"$cached_doc"
+  $ c6=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$c6" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/fetch.count"
+  5
+
+  $ c7=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$c7" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":true}
+  $ cat "$PWD/fetch.count"
+  5
+
+  $ for f in "$PWD"/ttl-cache/url-cache/*.json; do printf '{corrupt\n' >"$f"; done
+  $ c8=$(COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$c8" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/fetch.count"
+  6
+
+Different adapter, --headed, or --browser-session values never collide in cache:
+
+  $ COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch-alt" | \
+  >   jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch" --headed | \
+  >   jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch" --browser-session sess-a | \
+  >   jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ COUNT_FILE="$PWD/fetch.count" SWQ_CACHE_DIR="$PWD/ttl-cache" \
+  >   swq fetch "https://example.test/ttl-page" --adapter "$PWD/counting-fetch" --browser-session sess-b | \
+  >   jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/fetch.count"
+  10
+
+Relative SWQ_CACHE_DIR resolves to absolute paths and hits cache cleanly:
+
+  $ rel1=$(COUNT_FILE="$PWD/rel.count" SWQ_CACHE_DIR="rel-ttl-cache" \
+  >   swq fetch "https://example.test/rel-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$rel1" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ rel2=$(COUNT_FILE="$PWD/rel.count" SWQ_CACHE_DIR="rel-ttl-cache" \
+  >   swq fetch "https://example.test/rel-page" --adapter "$PWD/counting-fetch")
+  $ printf '%s\n' "$rel2" | jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":true}
+  $ cat "$PWD/rel.count"
+  1
+
+Expired TTL cache entries transparently re-fetch:
+
+  $ python3 - "$PWD/rel-ttl-cache/url-cache" <<'PY'
+  > import glob, json, os, sys
+  > for path in glob.glob(os.path.join(sys.argv[1], "*.json")):
+  >     data = json.load(open(path, "r", encoding="utf-8"))
+  >     data["cached_at_epoch"] -= 3600
+  >     with open(path, "w", encoding="utf-8") as fh:
+  >         json.dump(data, fh)
+  > PY
+  $ COUNT_FILE="$PWD/rel.count" SWQ_CACHE_DIR="rel-ttl-cache" \
+  >   swq fetch "https://example.test/rel-page" --adapter "$PWD/counting-fetch" --cache-ttl 60 | \
+  >   jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/rel.count"
+  2
+
+Explicit --out-dir never reads from or writes to the URL cache:
+
+  $ COUNT_FILE="$PWD/rel.count" SWQ_CACHE_DIR="rel-ttl-cache" \
+  >   swq fetch "https://example.test/rel-page" --adapter "$PWD/counting-fetch" --out-dir "$PWD/explicit-out-1" | \
+  >   jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ cat "$PWD/rel.count"
+  3
+  $ COUNT_FILE="$PWD/rel.count" SWQ_CACHE_DIR="out-only-cache" \
+  >   swq fetch "https://example.test/out-only" --adapter "$PWD/counting-fetch" --out-dir "$PWD/explicit-out-2" | \
+  >   jq -c '{ok, cached: .result.cached}'
+  {"ok":true,"cached":false}
+  $ test ! -e "$PWD/out-only-cache/url-cache"
 
   $ ls -A "$PWD/swq-cache-bad"
   $ kill "$SERVER_PID" 2>/dev/null || true

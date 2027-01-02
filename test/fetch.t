@@ -1,5 +1,8 @@
 Create a released-schema v7 workspace with an owned hit and fetch through v8.
 
+  $ export SANDWALK_HOST_STATE_DIR="$PWD/host-state"
+  $ export SANDWALK_HOST_MIN_INTERVAL_MS=0
+
   $ mkdir -p workspace/fetch-test/database workspace/fetch-test/logs \
   >   workspace/fetch-test/exports workspace/fetch-test/artifacts/temporary
   $ ./inspect_workspace.exe --create-v7 workspace/fetch-test/database/sandwalk.sqlite3 fetch-test

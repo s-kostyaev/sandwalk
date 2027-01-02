@@ -17,6 +17,185 @@ printf '%s' "$url" | grep -Eq '^https?://' || {
   exit 64
 }
 
+# Pre-flight per-host guard: validate pacing/cooldown env vars, fail fast if
+# the host is in an active HTTP 429 cooldown, pace same-host requests, and
+# query whether a short-lived JS-shell hint is active for this host.
+preflight_status=0
+preflight_info=$(python3 - "$url" <<'PY'
+import fcntl
+import hashlib
+import json
+import math
+import os
+import secrets
+import sys
+import time
+import urllib.parse
+
+
+def fail(code: int, message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.exit(code)
+
+
+def parse_nonneg_int_env(name: str, default: int, maximum: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if not raw.isdigit():
+        fail(64, f"invalid {name}: expected integer 0..{maximum}")
+    val = int(raw)
+    if val > maximum:
+        fail(64, f"invalid {name}: expected integer 0..{maximum}")
+    return val
+
+
+def resolve_state_dir() -> tuple[str, bool]:
+    explicit = os.environ.get("SANDWALK_HOST_STATE_DIR", "").strip()
+    if explicit:
+        return explicit, True
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg:
+        return os.path.join(xdg, "sandwalk", "host-state"), False
+    home = os.environ.get("HOME", ".")
+    if sys.platform == "darwin":
+        return os.path.join(home, "Library", "Caches", "sandwalk", "host-state"), False
+    return os.path.join(home, ".cache", "sandwalk", "host-state"), False
+
+
+def read_state(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(path: str, data: dict) -> None:
+    tmp_path = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(
+                fd,
+                (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8"),
+            )
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+min_interval_ms = parse_nonneg_int_env("SANDWALK_HOST_MIN_INTERVAL_MS", 500, 600_000)
+cooldown_max = parse_nonneg_int_env("SANDWALK_HOST_COOLDOWN_MAX_SECONDS", 120, 86_400)
+js_hint_ttl = parse_nonneg_int_env("SANDWALK_HOST_JS_HINT_TTL_SECONDS", 600, 86_400)
+
+url = sys.argv[1]
+try:
+    parsed = urllib.parse.urlsplit(url)
+except ValueError:
+    fail(64, "web fetch URL is invalid")
+
+host = (parsed.hostname or "").strip().lower().rstrip(".")
+if not host:
+    fail(64, "web fetch URL must include a host")
+
+state_dir, is_explicit = resolve_state_dir()
+try:
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+except OSError as exc:
+    if is_explicit:
+        fail(69, f"cannot create SANDWALK_HOST_STATE_DIR: {exc}")
+    sys.stdout.write(f"0\t{host}\n")
+    sys.exit(0)
+
+host_hash = hashlib.sha256(host.encode("utf-8")).hexdigest()
+lock_path = os.path.join(state_dir, f"{host_hash}.lock")
+state_path = os.path.join(state_dir, f"{host_hash}.json")
+open_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+
+try:
+    lock_fd = os.open(lock_path, open_flags, 0o600)
+except OSError as exc:
+    if is_explicit:
+        fail(69, f"cannot open host state lock: {exc}")
+    sys.stdout.write(f"0\t{host}\n")
+    sys.exit(0)
+
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    state = read_state(state_path)
+    now = time.time()
+
+    cooldown_until = state.get("cooldown_until", 0.0)
+    if isinstance(cooldown_until, (int, float)) and cooldown_until > now:
+        if cooldown_max <= 0 or cooldown_until > now + cooldown_max + 5.0:
+            # Cooldown disabled or backward wall-clock jump detected; reset stale future timestamp.
+            state.pop("cooldown_until", None)
+        else:
+            remaining = max(1, min(cooldown_max, int(math.ceil(cooldown_until - now))))
+            fail(75, f"HTTP 429 host cooldown active for {host} ({remaining}s remaining)")
+
+    if min_interval_ms > 0:
+        last_request_at = state.get("last_request_at", 0.0)
+        if isinstance(last_request_at, (int, float)) and last_request_at > 0:
+            max_wait = min_interval_ms / 1000.0
+            if last_request_at > now + 5.0:
+                # Backward wall-clock jump detected; do not sleep indefinitely.
+                last_request_at = 0.0
+            else:
+                wait = min((last_request_at + max_wait) - now, max_wait)
+                if wait > 0:
+                    time.sleep(wait)
+                    now = time.time()
+
+    state["host"] = host
+    state["last_request_at"] = now
+    try:
+        write_state(state_path, state)
+    except OSError as exc:
+        if is_explicit:
+            fail(69, f"cannot write host state: {exc}")
+
+    js_hint_until = state.get("js_hint_until", 0.0)
+    js_hint = (
+        1
+        if (
+            js_hint_ttl > 0
+            and isinstance(js_hint_until, (int, float))
+            and now < js_hint_until <= now + js_hint_ttl + 5.0
+        )
+        else 0
+    )
+    sys.stdout.write(f"{js_hint}\t{host}\n")
+except OSError as exc:
+    if is_explicit:
+        fail(69, f"cannot access host state: {exc}")
+    sys.stdout.write(f"0\t{host}\n")
+finally:
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(lock_fd)
+    except OSError:
+        pass
+PY
+) || preflight_status=$?
+if [ "$preflight_status" -ne 0 ]; then
+  exit "$preflight_status"
+fi
+host_js_hint=$(printf '%s' "$preflight_info" | cut -f1)
+url_host=$(printf '%s' "$preflight_info" | cut -f2)
+
 mkdir -p "$output_directory"
 
 # When the caller explicitly requests a persistent browser session or headed
@@ -27,12 +206,21 @@ $request
 EOF
 fi
 
+url_no_query=${url%%[?#]*}
+url_lower=$(printf '%s' "$url_no_query" | tr '[:upper:]' '[:lower:]')
+is_pdf_url=0
+case "$url_lower" in
+  *.pdf) is_pdf_url=1 ;;
+esac
+
 curl_attempt="$output_directory/.curl-attempt"
 browser_attempt="$output_directory/.browser-attempt"
 curl_error="$output_directory/.curl-error"
 browser_error="$output_directory/.browser-error"
 fallback_reason=
+fallback_attempts=2
 curl_succeeded=0
+ixprobe_unavailable_status=0
 
 compact_file() {
   tr '\n' ' ' <"$1" | sed 's/[[:space:]]*$//'
@@ -51,8 +239,99 @@ trap 'cleanup_temp; exit 129' HUP
 trap 'cleanup_temp; exit 130' INT
 trap 'cleanup_temp; exit 143' TERM
 
-mkdir -p "$curl_attempt"
-curl_request=$(printf '%s' "$request" | jq --arg output "$curl_attempt" '.output_directory = $output')
+update_js_hint() {
+  hint_action=$1
+  python3 - "$url_host" "$hint_action" <<'PY'
+import fcntl
+import hashlib
+import json
+import os
+import secrets
+import sys
+import time
+
+host = sys.argv[1]
+action = sys.argv[2]
+
+raw_ttl = os.environ.get("SANDWALK_HOST_JS_HINT_TTL_SECONDS", "").strip()
+ttl = int(raw_ttl) if raw_ttl.isdigit() else 600
+if action == "set" and ttl <= 0:
+    sys.exit(0)
+
+explicit = os.environ.get("SANDWALK_HOST_STATE_DIR", "").strip()
+if explicit:
+    state_dir = explicit
+else:
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg:
+        state_dir = os.path.join(xdg, "sandwalk", "host-state")
+    else:
+        home = os.environ.get("HOME", ".")
+        if sys.platform == "darwin":
+            state_dir = os.path.join(home, "Library", "Caches", "sandwalk", "host-state")
+        else:
+            state_dir = os.path.join(home, ".cache", "sandwalk", "host-state")
+
+try:
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+except OSError:
+    sys.exit(0)
+
+host_hash = hashlib.sha256(host.encode("utf-8")).hexdigest()
+lock_path = os.path.join(state_dir, f"{host_hash}.lock")
+state_path = os.path.join(state_dir, f"{host_hash}.json")
+open_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+
+try:
+    lock_fd = os.open(lock_path, open_flags, 0o600)
+except OSError:
+    sys.exit(0)
+
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    state = {}
+    try:
+        with open(state_path, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                state = loaded
+    except (OSError, ValueError):
+        state = {}
+    state["host"] = host
+    if action == "set":
+        state["js_hint_until"] = time.time() + ttl
+    else:
+        state.pop("js_hint_until", None)
+    tmp_path = f"{state_path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(
+                fd,
+                (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8"),
+            )
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, state_path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+except OSError:
+    pass
+finally:
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(lock_fd)
+    except OSError:
+        pass
+PY
+}
 
 publish_curl_result() {
   for artifact in "$curl_attempt"/*; do mv "$artifact" "$output_directory/"; done
@@ -63,56 +342,316 @@ publish_curl_result() {
   exit 0
 }
 
-if printf '%s' "$curl_request" | sandwalk-fetch-curl-pandoc >"$output_directory/.curl-result" 2>"$curl_error"
-then
-  curl_succeeded=1
-  document=$(jq -r '.artifacts.document // "document.md"' "$curl_attempt/manifest.json")
-  media_type=$(jq -r '.document_media_type // "text/markdown"' "$curl_attempt/manifest.json")
-  document_bytes=$(wc -c <"$curl_attempt/$document" | tr -d ' ')
-  if [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 4000 ] &&
-     (grep -Eiq 'captcha|verify (that )?you are (a )?human|automated process|unusual traffic|access denied|request (was )?blocked|security challenge|checking your browser|just a moment' \
-        "$curl_attempt/$document" 2>/dev/null ||
-      ([ "$document_bytes" -lt 400 ] &&
-       grep -Eiq 'captcha|verify (that )?you are (a )?human|automated process|unusual traffic|access denied|request (was )?blocked|security challenge|checking your browser|just a moment' \
-         "$curl_attempt/original" 2>/dev/null))
+publish_browser_result() {
+  if [ "$fallback_reason" = html-application-shell ] || [ "$fallback_reason" = javascript-required ]; then
+    update_js_hint set
+  fi
+  for artifact in "$browser_attempt"/*; do mv "$artifact" "$output_directory/"; done
+  jq --arg reason "$fallback_reason" --argjson attempts "$fallback_attempts" \
+    '.fallback = {from: "curl-pandoc", to: "ixprobe", reason: $reason, attempts: $attempts}' \
+    "$output_directory/manifest.json" >"$output_directory/manifest.json.tmp"
+  mv "$output_directory/manifest.json.tmp" "$output_directory/manifest.json"
+  cleanup_temp
+  jq -nc --arg protocol "sandwalk.fetch-result.v1" \
+    --arg manifest "$output_directory/manifest.json" \
+    '{protocol: $protocol, manifest: $manifest}'
+  exit 0
+}
+
+run_curl_attempt() {
+  mkdir -p "$curl_attempt"
+  curl_request=$(printf '%s' "$request" | jq --arg output "$curl_attempt" '.output_directory = $output')
+
+  if printf '%s' "$curl_request" | sandwalk-fetch-curl-pandoc >"$output_directory/.curl-result" 2>"$curl_error"
   then
-    fallback_reason=bot-challenge
-  elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 4000 ] &&
-       (grep -Eiq 'enable javascript|javascript (is )?(required|disabled)|turn on javascript' \
+    curl_succeeded=1
+    document=$(jq -r '.artifacts.document // "document.md"' "$curl_attempt/manifest.json")
+    media_type=$(jq -r '.document_media_type // "text/markdown"' "$curl_attempt/manifest.json")
+    document_bytes=$(wc -c <"$curl_attempt/$document" | tr -d ' ')
+    if [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 4000 ] &&
+       (grep -Eiq 'captcha|verify (that )?you are (a )?human|automated process|unusual traffic|access denied|request (was )?blocked|security challenge|checking your browser|just a moment' \
           "$curl_attempt/$document" 2>/dev/null ||
         ([ "$document_bytes" -lt 400 ] &&
-         grep -Eiq 'enable javascript|javascript (is )?(required|disabled)|turn on javascript' \
+         grep -Eiq 'captcha|verify (that )?you are (a )?human|automated process|unusual traffic|access denied|request (was )?blocked|security challenge|checking your browser|just a moment' \
            "$curl_attempt/original" 2>/dev/null))
-  then
-    fallback_reason=javascript-required
-  elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 2000 ] &&
-       grep -Eiq "id=['\"](root|app|__next)['\"][^>]*>[[:space:]]*</" \
-         "$curl_attempt/original" 2>/dev/null
-  then
-    fallback_reason=html-application-shell
-  elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 400 ] &&
-       grep -Eiq '<(script|noscript)|id=.?(root|app|__next)' "$curl_attempt/original" 2>/dev/null
-  then
-    fallback_reason=html-application-shell
+    then
+      fallback_reason=bot-challenge
+    elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 4000 ] &&
+         (grep -Eiq 'enable javascript|javascript (is )?(required|disabled)|turn on javascript' \
+            "$curl_attempt/$document" 2>/dev/null ||
+          ([ "$document_bytes" -lt 400 ] &&
+           grep -Eiq 'enable javascript|javascript (is )?(required|disabled)|turn on javascript' \
+             "$curl_attempt/original" 2>/dev/null))
+    then
+      fallback_reason=javascript-required
+    elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 2000 ] &&
+         grep -Eiq "id=['\"](root|app|__next)['\"][^>]*>[[:space:]]*</" \
+           "$curl_attempt/original" 2>/dev/null
+    then
+      fallback_reason=html-application-shell
+    elif [ "$media_type" = text/markdown ] && [ "$document_bytes" -lt 400 ] &&
+         grep -Eiq '<(script|noscript)|id=.?(root|app|__next)' "$curl_attempt/original" 2>/dev/null
+    then
+      fallback_reason=html-application-shell
+    else
+      publish_curl_result
+    fi
   else
+    curl_status=$?
+    case "$curl_status" in
+      64|66|69|78|126|127)
+        [ -s "$curl_error" ] && cat "$curl_error" >&2
+        exit "$curl_status"
+        ;;
+    esac
+
+    # Inspect the last HTTP response status line (and Retry-After if present).
+    # Falls back to arXiv header files when headers.txt is absent.
+    # Do not escalate HTTP 429, 404, or 410 to ixprobe.
+    http_check_status=0
+    python3 - "$curl_attempt" "$url_host" <<'PY' || http_check_status=$?
+import datetime
+import email.utils
+import fcntl
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import sys
+import time
+
+attempt_dir = sys.argv[1]
+host = sys.argv[2]
+
+headers_path = None
+for candidate in ("headers.txt", "pdf-headers.txt", "html-headers.txt"):
+    p = os.path.join(attempt_dir, candidate)
+    if os.path.isfile(p) and os.path.getsize(p) > 0:
+        headers_path = p
+        break
+
+if not headers_path:
+    sys.exit(0)
+
+try:
+    with open(headers_path, "r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+except OSError:
+    sys.exit(0)
+
+status_re = re.compile(r"^HTTP/[0-9.]+\s+([0-9]{3})(?:\s|$)", re.IGNORECASE)
+last_status = None
+last_retry_after = None
+
+for line in lines:
+    stripped = line.strip()
+    m = status_re.match(stripped)
+    if m:
+        last_status = int(m.group(1))
+        last_retry_after = None
+    elif last_status is not None and ":" in stripped:
+        key, val = stripped.split(":", 1)
+        if key.strip().lower() == "retry-after":
+            v = val.strip()
+            if v:
+                last_retry_after = v
+
+if last_status in (404, 410):
+    sys.exit(10 if last_status == 404 else 11)
+
+if last_status != 429:
+    sys.exit(0)
+
+raw_max = os.environ.get("SANDWALK_HOST_COOLDOWN_MAX_SECONDS", "").strip()
+max_seconds = int(raw_max) if raw_max.isdigit() else 120
+
+now = time.time()
+cooldown_seconds = 30
+sanitized_retry_after = None
+
+if last_retry_after:
+    if last_retry_after.isdigit():
+        parsed_val = int(last_retry_after)
+        if parsed_val > 0:
+            cooldown_seconds = parsed_val
+            sanitized_retry_after = str(parsed_val)
+    else:
+        try:
+            dt = email.utils.parsedate_to_datetime(last_retry_after)
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                delta = dt.timestamp() - now
+                if delta > 0:
+                    cooldown_seconds = max(1, int(math.ceil(delta)))
+                    sanitized_retry_after = email.utils.format_datetime(
+                        dt.astimezone(datetime.timezone.utc), usegmt=True
+                    )
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+if max_seconds == 0:
+    cooldown_seconds = 0
+else:
+    cooldown_seconds = max(1, min(cooldown_seconds, max_seconds))
+
+if cooldown_seconds > 0:
+    explicit = os.environ.get("SANDWALK_HOST_STATE_DIR", "").strip()
+    if explicit:
+        state_dir = explicit
+    else:
+        xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+        if xdg:
+            state_dir = os.path.join(xdg, "sandwalk", "host-state")
+        else:
+            home = os.environ.get("HOME", ".")
+            if sys.platform == "darwin":
+                state_dir = os.path.join(home, "Library", "Caches", "sandwalk", "host-state")
+            else:
+                state_dir = os.path.join(home, ".cache", "sandwalk", "host-state")
+    try:
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        host_hash = hashlib.sha256(host.encode("utf-8")).hexdigest()
+        lock_path = os.path.join(state_dir, f"{host_hash}.lock")
+        state_path = os.path.join(state_dir, f"{host_hash}.json")
+        open_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(lock_path, open_flags, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            state = {}
+            try:
+                with open(state_path, "r", encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        state = loaded
+            except (OSError, ValueError):
+                state = {}
+            state["host"] = host
+            state["cooldown_until"] = now + cooldown_seconds
+            tmp_path = f"{state_path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+            try:
+                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    os.write(
+                        fd,
+                        (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8"),
+                    )
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.replace(tmp_path, state_path)
+            except OSError:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+if sanitized_retry_after:
+    sys.stderr.write(
+        f"HTTP 429 Too Many Requests from {host} (Retry-After: {sanitized_retry_after}; host cooldown {cooldown_seconds}s)\n"
+    )
+else:
+    sys.stderr.write(
+        f"HTTP 429 Too Many Requests from {host} (host cooldown {cooldown_seconds}s)\n"
+    )
+sys.exit(75)
+PY
+    case "$http_check_status" in
+      75)
+        exit 75
+        ;;
+      10)
+        if [ -s "$curl_error" ]; then
+          cat "$curl_error" >&2
+        else
+          printf 'HTTP 404 Not Found from %s\n' "$url_host" >&2
+        fi
+        exit 65
+        ;;
+      11)
+        if [ -s "$curl_error" ]; then
+          cat "$curl_error" >&2
+        else
+          printf 'HTTP 410 Gone from %s\n' "$url_host" >&2
+        fi
+        exit 65
+        ;;
+    esac
+
+    content_type=$(sed -nE 's/^[Cc]ontent-[Tt]ype:[[:space:]]*([^[:space:];]+).*/\1/p' "$curl_attempt/headers.txt" 2>/dev/null | tail -n 1)
+    case "$content_type" in
+      application/pdf) cat "$curl_error" >&2; exit 65 ;;
+    esac
+    if [ "$is_pdf_url" -eq 1 ]; then
+      cat "$curl_error" >&2
+      exit 65
+    fi
+    fallback_reason=primary-adapter-failed
+  fi
+}
+
+# If a host JS-shell hint is active for a non-PDF URL and ixprobe is present,
+# try ixprobe directly first. If ixprobe turns out to be unavailable, clear the
+# stale hint and fall back to curl-pandoc instead of hard-failing static pages.
+if [ "$host_js_hint" = "1" ] && [ "$is_pdf_url" -eq 0 ] && command -v ixprobe >/dev/null 2>&1; then
+  fallback_reason=host-js-hint
+  fallback_attempts=1
+  mkdir -p "$browser_attempt"
+  browser_request=$(printf '%s' "$request" | jq --arg output "$browser_attempt" '.output_directory = $output')
+  browser_status=0
+  if printf '%s' "$browser_request" | sandwalk-fetch-ixprobe >"$output_directory/.browser-result" 2>"$browser_error"
+  then
+    publish_browser_result
+  else
+    browser_status=$?
+    case "$browser_status" in
+      69|126|127)
+        update_js_hint clear
+        ixprobe_unavailable_status=$browser_status
+        rm -rf "$browser_attempt"
+        fallback_reason=
+        fallback_attempts=2
+        ;;
+      *)
+        if [ -s "$browser_error" ]; then
+          browser_msg=$(compact_file "$browser_error")
+          printf 'fallback ixprobe: %s\n' "${browser_msg:-failed}" >&2
+        fi
+        exit "$browser_status"
+        ;;
+    esac
+  fi
+fi
+
+run_curl_attempt
+
+# If ixprobe was already found unavailable during the host-js-hint attempt,
+# do not invoke it a second time.
+if [ "$ixprobe_unavailable_status" -ne 0 ]; then
+  if [ "$curl_succeeded" -eq 1 ] && [ "$fallback_reason" = html-application-shell ]; then
     publish_curl_result
   fi
-else
-  curl_status=$?
-  case "$curl_status" in
-    64|66|69|78|126|127)
-      [ -s "$curl_error" ] && cat "$curl_error" >&2
-      exit "$curl_status"
-      ;;
-  esac
-  content_type=$(sed -nE 's/^[Cc]ontent-[Tt]ype:[[:space:]]*([^[:space:];]+).*/\1/p' "$curl_attempt/headers.txt" 2>/dev/null | tail -n 1)
-  case "$content_type" in
-    application/pdf) cat "$curl_error" >&2; exit 65 ;;
-  esac
-  case "$url" in
-    *.pdf|*.pdf\?*|*.pdf#*) cat "$curl_error" >&2; exit 65 ;;
-  esac
-  fallback_reason=primary-adapter-failed
+  if [ -s "$curl_error" ]; then
+    printf 'primary curl-pandoc: %s\n' "$(compact_file "$curl_error")" >&2
+  fi
+  if [ -s "$browser_error" ]; then
+    browser_msg=$(compact_file "$browser_error")
+    printf 'fallback ixprobe: %s\n' "${browser_msg:-failed}" >&2
+  fi
+  exit "$ixprobe_unavailable_status"
 fi
 
 mkdir -p "$browser_attempt"
@@ -120,7 +659,7 @@ browser_request=$(printf '%s' "$request" | jq --arg output "$browser_attempt" '.
 browser_status=0
 if printf '%s' "$browser_request" | sandwalk-fetch-ixprobe >"$output_directory/.browser-result" 2>"$browser_error"
 then
-  :
+  publish_browser_result
 else
   browser_status=$?
   browser_unavailable=0
@@ -140,13 +679,3 @@ else
   fi
   exit "$browser_status"
 fi
-
-for artifact in "$browser_attempt"/*; do mv "$artifact" "$output_directory/"; done
-jq --arg reason "$fallback_reason" \
-  '.fallback = {from: "curl-pandoc", to: "ixprobe", reason: $reason, attempts: 2}' \
-  "$output_directory/manifest.json" >"$output_directory/manifest.json.tmp"
-mv "$output_directory/manifest.json.tmp" "$output_directory/manifest.json"
-cleanup_temp
-jq -nc --arg protocol "sandwalk.fetch-result.v1" \
-  --arg manifest "$output_directory/manifest.json" \
-  '{protocol: $protocol, manifest: $manifest}'

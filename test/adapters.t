@@ -1,3 +1,8 @@
+  $ export SANDWALK_HOST_STATE_DIR="$PWD/host-state"
+  $ export SANDWALK_HOST_MIN_INTERVAL_MS=0
+  $ export SANDWALK_HOST_JS_HINT_TTL_SECONDS=0
+  $ export SANDWALK_SEARXNG_MIN_INTERVAL_MS=0
+
   $ PATH="$PWD/fakes:$PATH" ../adapters/ddgr-search <<'EOF'
   > {"protocol":"sandwalk.search.v1","query":"small topic","limit":1}
   > EOF

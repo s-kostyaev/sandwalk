@@ -10,6 +10,7 @@ profile=${SANDWALK_SEARXNG_PROFILE:-}
 config_sha256=${SANDWALK_SEARXNG_CONFIG_SHA256:-}
 language=${SANDWALK_SEARXNG_LANGUAGE:-all}
 safe_search=${SANDWALK_SEARXNG_SAFE_SEARCH:-0}
+min_interval_ms=${SANDWALK_SEARXNG_MIN_INTERVAL_MS:-1000}
 
 case "$endpoint" in
   http://*|https://*) ;;
@@ -48,6 +49,11 @@ case "$safe_search" in
   0 | 1 | 2) ;;
   *) printf '%s\n' 'invalid SearXNG safe-search level' >&2; exit 64 ;;
 esac
+if ! printf '%s' "$min_interval_ms" | grep -Eq '^[0-9]+$' ||
+  [ "$min_interval_ms" -gt 600000 ]; then
+  printf '%s\n' 'invalid SANDWALK_SEARXNG_MIN_INTERVAL_MS: expected integer 0..600000' >&2
+  exit 64
+fi
 
 request=$(cat)
 protocol=$(printf '%s' "$request" | jq -er '.protocol')
@@ -68,6 +74,92 @@ printf '%s' "$limit" | grep -Eq '^[0-9]+$' || {
 
 temporary_directory=${TMPDIR:-/tmp}
 [ -d "$temporary_directory" ] && [ -w "$temporary_directory" ] || temporary_directory=/tmp
+
+if [ "$min_interval_ms" -gt 0 ]; then
+  pace_directory=${SANDWALK_SEARXNG_STATE_DIRECTORY:-}
+  python3 - "$min_interval_ms" "$pace_directory" <<'PY'
+import fcntl
+import os
+import secrets
+import sys
+import time
+
+min_interval_ms = int(sys.argv[1])
+state_dir = sys.argv[2].strip()
+
+if not state_dir:
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg:
+        state_dir = os.path.join(xdg, "sandwalk", "searxng")
+    else:
+        home = os.environ.get("HOME", ".")
+        if sys.platform == "darwin":
+            state_dir = os.path.join(
+                home, "Library", "Application Support", "sandwalk", "state", "searxng"
+            )
+        else:
+            state_dir = os.path.join(home, ".local", "state", "sandwalk", "searxng")
+
+try:
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+except OSError:
+    sys.exit(0)
+
+base = os.path.join(state_dir, "search-pace")
+lock_path = f"{base}.lock"
+ts_path = f"{base}.ts"
+open_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+
+try:
+    lock_fd = os.open(lock_path, open_flags, 0o600)
+except OSError:
+    sys.exit(0)
+
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    last_ts = 0.0
+    try:
+        with open(ts_path, "r", encoding="utf-8") as fh:
+            last_ts = float(fh.read().strip())
+    except (OSError, ValueError):
+        last_ts = 0.0
+    now = time.time()
+    max_wait = min_interval_ms / 1000.0
+    if last_ts > now + 5.0:
+        last_ts = 0.0
+    else:
+        wait = min((last_ts + max_wait) - now, max_wait)
+        if wait > 0:
+            time.sleep(wait)
+            now = time.time()
+    tmp_path = f"{ts_path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, f"{now:.6f}\n".encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, ts_path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+except OSError:
+    pass
+finally:
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(lock_fd)
+    except OSError:
+        pass
+PY
+fi
+
 body_file=$(mktemp "$temporary_directory/sandwalk-searxng.XXXXXX")
 error_file=$(mktemp "$temporary_directory/sandwalk-searxng-error.XXXXXX")
 trap 'rm -f "$body_file" "$error_file"' EXIT HUP INT TERM

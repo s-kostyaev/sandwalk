@@ -364,46 +364,41 @@ module File_input = struct
 end
 
 module File_digest = struct
-  let sha256 ~path =
-    Deferred.Or_error.try_with (fun () ->
-      let search_path =
-        Sys.getenv "PATH"
-        |> Option.value ~default:""
-        |> String.split ~on:':'
-      in
-      let%bind process =
-        Process.create_exn
-          ~prog_search_path:search_path
-          ~prog:"shasum"
-          ~args:[ "-a"; "256"; "--"; path ]
-          ()
-      in
-      let output = Process.collect_output_and_wait process in
-      let%bind timed = Clock.with_timeout (Time_float.Span.of_sec 60.) output in
-      let%bind output =
-        match timed with
-        | `Result output -> Deferred.return output
-        | `Timeout ->
-          Process.send_signal process Signal.kill;
-          let%map _ = output in
-          failwith "SHA-256 process timed out"
-      in
-      Core_unix.Exit_or_signal.or_error output.exit_status |> Or_error.ok_exn;
-      let digest =
-        output.stdout
-        |> String.split ~on:' '
-        |> List.find ~f:(Fn.non String.is_empty)
-        |> Option.value_exn
-      in
-      if
-        String.length digest <> 64
-        || not
-             (String.for_all digest ~f:(function
-                | '0' .. '9' | 'a' .. 'f' -> true
-                | _ -> false))
-      then failwith "Invalid SHA-256 output";
-      Deferred.return digest)
+  let parse_sha256_output stdout =
+    match
+      stdout |> String.split ~on:' ' |> List.find ~f:(Fn.non String.is_empty)
+    with
+    | Some digest
+      when String.length digest = 64
+           && String.for_all digest ~f:(function
+             | '0' .. '9' | 'a' .. 'f' -> true
+             | _ -> false) -> Ok digest
+    | _ -> Or_error.error_string "Invalid SHA-256 output"
   ;;
+
+  let run_shasum ?stdin ~args () =
+    let search_path =
+      Sys.getenv "PATH" |> Option.value ~default:"" |> String.split ~on:':'
+    in
+    let open Deferred.Or_error.Let_syntax in
+    let%bind process =
+      Process.create ?stdin ~prog_search_path:search_path ~prog:"shasum" ~args ()
+    in
+    let output = Process.collect_output_and_wait process in
+    match%bind.Deferred Clock.with_timeout (Time_float.Span.of_sec 60.) output with
+    | `Timeout ->
+      Process.send_signal process Signal.kill;
+      let%map.Deferred _ = output in
+      Or_error.error_string "SHA-256 process timed out"
+    | `Result output ->
+      let open Or_error.Let_syntax in
+      Deferred.return
+        (let%bind () = Core_unix.Exit_or_signal.or_error output.exit_status in
+         parse_sha256_output output.stdout)
+  ;;
+
+  let sha256 ~path = run_shasum ~args:[ "-a"; "256"; "--"; path ] ()
+  let sha256_string value = run_shasum ~stdin:value ~args:[ "-a"; "256" ] ()
 end
 
 module Adapter = struct
@@ -852,8 +847,11 @@ module Dispatch = struct
   ;;
 
   let fetch_timeout ~url ~adapter =
+    let base = Filename.basename adapter in
     Time_float.Span.of_sec
-      (if String.is_prefix url ~prefix:"file://"
+      (if List.mem [ "sandwalk-fetch-exa"; "exa-fetch" ] base ~equal:String.equal
+       then 120.
+       else if String.is_prefix url ~prefix:"file://"
           || is_youtube_url url
           || List.mem
                [ "sandwalk-fetch-web"
@@ -865,7 +863,7 @@ module Dispatch = struct
                ; "sandwalk-fetch-curl-pandoc"
                ; "curl-pandoc-fetch"
                ]
-               (Filename.basename adapter)
+               base
                ~equal:String.equal
        then 900.
        else 120.)
@@ -913,6 +911,7 @@ module Dispatch = struct
                 ; "SANDWALK_SEARXNG_LANGUAGE", Searxng.language connection
                 ; ( "SANDWALK_SEARXNG_SAFE_SEARCH"
                   , Int.to_string (Searxng.safe_search connection) )
+                ; "SANDWALK_SEARXNG_STATE_DIRECTORY", Searxng.state_directory ()
                 ]
               in
               let%bind output =

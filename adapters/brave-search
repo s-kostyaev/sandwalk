@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Sandwalk search adapter for the Brave Search API (web and llm-context modes)."""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_ENDPOINT = "https://api.search.brave.com"
+VALID_MODES = ("web", "llm-context")
+MAX_RESPONSE_BYTES = 1_048_576
+ORIGIN_RE = re.compile(r"^https?://[^/@?#\s]+$")
+URL_RE = re.compile(r"^https?://")
+
+
+def fail(code: int, message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.exit(code)
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def clean_text(value: object, max_bytes: int) -> str:
+    if value is None:
+        return ""
+    text = re.sub(r"[\r\n\t]+", " ", str(value)).strip()
+    return truncate_utf8(text, max_bytes)
+
+
+def parse_request() -> tuple[str, int]:
+    try:
+        payload = json.loads(sys.stdin.read())
+    except Exception:
+        fail(64, "invalid search request JSON")
+    if not isinstance(payload, dict):
+        fail(64, "search request must be a JSON object")
+    if payload.get("protocol") != "sandwalk.search.v1":
+        fail(64, "unsupported search protocol")
+    query = payload.get("query")
+    if not isinstance(query, str) or not query or len(query.encode("utf-8")) > 2048:
+        fail(64, "search query must contain between 1 and 2048 bytes")
+    limit = payload.get("limit", 10)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 25):
+        fail(64, "search limit must be an integer between 1 and 25")
+    return query, limit
+
+
+def extract_web_results(data: dict, limit: int) -> list[dict[str, str]]:
+    web = data.get("web")
+    if web is None:
+        return []
+    if not isinstance(web, dict):
+        fail(69, "invalid Brave API response shape")
+    items = web.get("results", [])
+    if not isinstance(items, list):
+        fail(69, "invalid Brave API web results shape")
+
+    results: list[dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not URL_RE.match(url.strip()):
+            continue
+        url = truncate_utf8(url.strip(), 2048)
+        if not URL_RE.match(url):
+            continue
+        title = clean_text(item.get("title") or "Untitled", 500) or "Untitled"
+        parts: list[str] = []
+        description = item.get("description")
+        if isinstance(description, str) and description.strip():
+            parts.append(description.strip())
+        extra = item.get("extra_snippets")
+        if isinstance(extra, list):
+            for entry in extra:
+                if isinstance(entry, str) and entry.strip():
+                    parts.append(entry.strip())
+        snippet = clean_text(" ".join(parts), 1000)
+        results.append({"url": url, "title": title, "snippet": snippet})
+        if len(results) >= limit:
+            break
+    return results
+
+
+def extract_llm_context_results(data: dict, limit: int) -> list[dict[str, str]]:
+    grounding = data.get("grounding")
+    if grounding is None:
+        return []
+    if not isinstance(grounding, dict):
+        fail(69, "invalid Brave LLM Context API response shape")
+    items = grounding.get("generic", [])
+    if not isinstance(items, list):
+        fail(69, "invalid Brave LLM Context generic results shape")
+
+    results: list[dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not URL_RE.match(url.strip()):
+            continue
+        url = truncate_utf8(url.strip(), 2048)
+        if not URL_RE.match(url):
+            continue
+        title = clean_text(item.get("title") or "Untitled", 500) or "Untitled"
+        snippets = item.get("snippets")
+        parts: list[str] = []
+        if isinstance(snippets, list):
+            for entry in snippets:
+                if isinstance(entry, str) and entry.strip():
+                    parts.append(entry.strip())
+                elif isinstance(entry, dict):
+                    text = entry.get("text") or entry.get("snippet")
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+        elif isinstance(snippets, str) and snippets.strip():
+            parts.append(snippets.strip())
+        snippet = clean_text(" ".join(parts), 1000)
+        results.append({"url": url, "title": title, "snippet": snippet})
+        if len(results) >= limit:
+            break
+    return results
+
+
+def main() -> None:
+    api_key = os.environ.get("BRAVE_API_KEY", "").strip()
+    if not api_key:
+        fail(
+            64,
+            "BRAVE_API_KEY is not set; get an API key at https://api-dashboard.search.brave.com",
+        )
+    endpoint = os.environ.get("SANDWALK_BRAVE_ENDPOINT", DEFAULT_ENDPOINT).strip()
+    if not endpoint or len(endpoint.encode("utf-8")) > 512 or not ORIGIN_RE.match(endpoint):
+        fail(64, "Brave endpoint must be an HTTP(S) origin")
+    mode = os.environ.get("SANDWALK_BRAVE_MODE", "web").strip()
+    if mode not in VALID_MODES:
+        fail(64, f"invalid SANDWALK_BRAVE_MODE: expected one of {', '.join(VALID_MODES)}")
+
+    query, limit = parse_request()
+
+    request_count = min(limit, 20) if mode == "web" else limit
+    params = urllib.parse.urlencode({"q": query, "count": request_count})
+    path = "/res/v1/web/search" if mode == "web" else "/res/v1/llm/context"
+    req = urllib.request.Request(
+        f"{endpoint}{path}?{params}",
+        headers={
+            "Accept": "application/json",
+            "X-Subscription-Token": api_key,
+            "User-Agent": "sandwalk-search-brave/1",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        fail(69, f"Brave API request failed with HTTP {exc.code}")
+    except Exception:
+        fail(69, "Brave API request failed")
+
+    if len(raw) > MAX_RESPONSE_BYTES:
+        fail(69, "Brave API response exceeds 1 MiB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        fail(69, "invalid Brave API JSON response")
+    if not isinstance(data, dict):
+        fail(69, "invalid Brave API response shape")
+
+    if mode == "web":
+        results = extract_web_results(data, limit)
+    else:
+        results = extract_llm_context_results(data, limit)
+
+    envelope = {
+        "protocol": "sandwalk.search-results.v1",
+        "adapter": {
+            "name": "brave",
+            "protocol_version": 1,
+            "mode": mode,
+            "endpoint_origin": endpoint,
+        },
+        "results": results,
+    }
+    sys.stdout.write(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()
