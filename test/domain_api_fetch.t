@@ -3,13 +3,79 @@ its integration inside web-fetch, secret redaction, fallback semantics, opt-out
 and browser bypasses, and end-to-end swq fetch + TTL cache compatibility using
 a local offline stub HTTP server (zero live internet calls).
 
-Set up a local bin directory with spy curl-pandoc and ixprobe fetch adapters
-(so fallback/opt-out tests never touch the live internet) while keeping real
-system curl, pandoc, mq, swq, and sandwalk-fetch-domain-api on PATH.
+Set up a local bin directory with spy curl-pandoc and ixprobe fetch adapters,
+fake mq, and a deterministic HTML-to-Markdown pandoc shim (so tests pass both
+locally and in minimal CI containers without system pandoc/mq installed).
 
   $ mkdir -p local-bin
   $ ln -s "$PWD/../adapters/web-fetch" local-bin/sandwalk-fetch-web
   $ ln -s "$PWD/../adapters/web-html-filter.lua" local-bin/sandwalk-web-html-filter.lua
+  $ ln -s "$PWD/fakes/mq" local-bin/mq
+  $ cat > local-bin/pandoc <<'EOF'
+  > #!/usr/bin/env python3
+  > import html.parser
+  > import os
+  > import sys
+  > 
+  > if len(sys.argv) >= 2 and sys.argv[1] == "--version":
+  >     print("pandoc stub-1.0")
+  >     sys.exit(0)
+  > 
+  > filter_path = None
+  > input_path = None
+  > for arg in sys.argv[1:]:
+  >     if arg.startswith("--lua-filter="):
+  >         filter_path = arg.split("=", 1)[1]
+  >     elif not arg.startswith("-"):
+  >         input_path = arg
+  > 
+  > if filter_path is not None:
+  >     with open(filter_path, "r", encoding="utf-8") as fh:
+  >         if "CWD filter must not be loaded" in fh.read():
+  >             sys.stderr.write("loaded untrusted CWD filter\n")
+  >             sys.exit(1)
+  > 
+  > raw = open(input_path, "r", encoding="utf-8").read() if input_path else sys.stdin.read()
+  > 
+  > class SimpleHtmlToMd(html.parser.HTMLParser):
+  >     def __init__(self):
+  >         super().__init__()
+  >         self.out = []
+  >         self.heading = None
+  >         self.buf = []
+  > 
+  >     def flush(self):
+  >         text = " ".join("".join(self.buf).split())
+  >         self.buf = []
+  >         if text:
+  >             if self.heading:
+  >                 self.out.append(f"{'#' * self.heading} {text}")
+  >             else:
+  >                 self.out.append(text)
+  > 
+  >     def handle_starttag(self, tag, attrs):
+  >         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+  >             self.flush()
+  >             self.heading = int(tag[1])
+  >         elif tag in ("p", "div", "li", "tr", "pre"):
+  >             self.flush()
+  > 
+  >     def handle_endtag(self, tag):
+  >         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+  >             self.flush()
+  >             self.heading = None
+  >         elif tag in ("p", "div", "li", "tr", "pre"):
+  >             self.flush()
+  > 
+  >     def handle_data(self, data):
+  >         self.buf.append(data)
+  > 
+  > parser = SimpleHtmlToMd()
+  > parser.feed(raw)
+  > parser.flush()
+  > print("\n\n".join(parser.out))
+  > EOF
+  > chmod +x local-bin/pandoc
   $ cat > local-bin/sandwalk-fetch-curl-pandoc <<'EOF'
   > #!/bin/sh
   > set -eu
@@ -398,7 +464,7 @@ sent to Wikipedia; stray ./web-html-filter.lua in CWD must be ignored!).
   $ head -n 1 out-wiki/document.md
   # Star Wars: Episode IV
   $ grep -F 'Mark Hamill' out-wiki/document.md >/dev/null
-  $ mq out-wiki/document.md '.tree' >/dev/null
+  $ PATH="$TEST_PATH" mq out-wiki/document.md '.tree' >/dev/null
 
 5. Hacker News Algolia JSON -> nested Markdown thread:
 
@@ -438,7 +504,7 @@ sent to Wikipedia; stray ./web-html-filter.lua in CWD must be ignored!).
   $ grep -F '# How to parse "JSON" in OCaml?' out-se/document.md >/dev/null
   $ grep -F '### Answer 1 (Accepted, Score: 12, Author: Carol, 2024-01-01)' out-se/document.md >/dev/null
   $ grep -F '### Answer 2 (Score: 30, Author: Bob, 2024-01-02)' out-se/document.md >/dev/null
-  $ mq out-se/document.md '.tree' >/dev/null
+  $ PATH="$TEST_PATH" mq out-se/document.md '.tree' >/dev/null
 
 7. Unmatched URL fast exit 67 directly (with clear stderr diagnostic), and
 transparent fallthrough in web-fetch:
@@ -537,7 +603,7 @@ falls back transparently to curl-pandoc without failing:
   $ doc_sha=$(printf '%s\n' "$res1" | jq -r '.result.document_sha256')
   $ actual_sha=$(shasum -a 256 "$doc_path" | awk '{print $1}')
   $ test "$doc_sha" = "$actual_sha"
-  $ mq "$doc_path" '.tree' >/dev/null
+  $ PATH="$TEST_PATH" mq "$doc_path" '.tree' >/dev/null
 
   $ res2=$(PATH="$TEST_PATH" SWQ_CACHE_DIR="$PWD/swq-cache" \
   >   swq fetch "https://news.ycombinator.com/item?id=12345")
