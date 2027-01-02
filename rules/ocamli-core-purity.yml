@@ -4,7 +4,9 @@ severity: error
 files:
   - 'lib/core/**/*.mli'
   - '**/lib/core/**/*.mli'
-message: Forbidden impure module reference in lib/core/ interface (.mli).
+  - 'lib/domain_api/**/*.mli'
+  - '**/lib/domain_api/**/*.mli'
+message: Forbidden impure module reference in lib/core/ or lib/domain_api/ interface (.mli).
 note: >-
   sandwalk/AGENTS.md: `sandwalk_core` signatures must not leak Async, SQLite,
   Core_unix, Unix, Sys, or channel types. Keep core interfaces pure.

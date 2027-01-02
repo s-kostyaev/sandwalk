@@ -4,7 +4,9 @@ severity: error
 files:
   - 'lib/core/**/*.ml'
   - '**/lib/core/**/*.ml'
-message: Forbidden impure module reference in lib/core/ (must stay independent of Async, SQLite, OS, and filesystem I/O).
+  - 'lib/domain_api/**/*.ml'
+  - '**/lib/domain_api/**/*.ml'
+message: Forbidden impure module reference in lib/core/ or lib/domain_api/ (must stay independent of Async, SQLite, OS, and filesystem I/O).
 note: >-
   sandwalk/AGENTS.md: Keep `sandwalk_core` independent of Async, SQLite, clocks,
   randomness, and the filesystem. Inject clocks/IDs as parameters and move I/O to

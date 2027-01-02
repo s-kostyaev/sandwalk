@@ -860,6 +860,7 @@ module Dispatch = struct
             ; "jina-fetch"
             ; "sandwalk-fetch-tavily"
             ; "tavily-fetch"
+            ; "sandwalk-fetch-domain-api"
             ]
             base
             ~equal:String.equal

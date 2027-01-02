@@ -1,11 +1,21 @@
 (executable
  (name inspect_workspace)
+ (modules inspect_workspace)
  (libraries sqlite3))
+
+(library
+ (name domain_api_test)
+ (modules domain_api_test)
+ (libraries core yojson sandwalk_domain_api)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests))
 
 (cram
  (deps
   %{bin:sandwalk}
   %{bin:swq}
+  %{bin:sandwalk-fetch-domain-api}
   %{bin:sandwalk-searxng-service}
   inspect_workspace.exe
   check_searxng_service.py

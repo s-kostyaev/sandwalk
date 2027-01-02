@@ -1,0 +1,6 @@
+(library
+ (name sandwalk_domain_api)
+ (public_name sandwalk.domain_api)
+ (libraries core yojson sandwalk_core)
+ (preprocess
+  (pps ppx_jane)))
