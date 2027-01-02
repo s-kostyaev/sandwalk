@@ -68,11 +68,15 @@ Without `--adapter`, `swq fetch` routes by scheme just like `sandwalk`:
 - `file://...` → `sandwalk-fetch-file`
 - YouTube URLs → `sandwalk-fetch-youtube`
 - `http://` / `https://` → `sandwalk-fetch-web` (per-host pacing & `429`
-  cooldowns, `curl`/`pandoc` with bounded `ixprobe` JS fallback and short
-  non-PDF host JS-shell hints, and Docling for PDFs; HTTP `429`/`404`/`410` do
-  not escalate to `ixprobe`; explicit `--adapter` options remain available for
-  `sandwalk-fetch-exa`, `sandwalk-fetch-firecrawl`, `sandwalk-fetch-jina`,
-  `sandwalk-fetch-tavily`, and browserless `sandwalk-fetch-scrim`)
+  cooldowns, native OCaml `sandwalk-fetch-domain-api` fast path for GitHub
+  text blobs/READMEs/issues/PRs with optional `GITHUB_TOKEN`, Wikipedia REST
+  articles, Hacker News items, and Stack Exchange questions/answers — opt out
+  with `SANDWALK_DOMAIN_API=0` — falling back transparently to `curl`/`pandoc`
+  with bounded `ixprobe` JS fallback and short non-PDF host JS-shell hints, and
+  Docling for PDFs; HTTP `429`/`404`/`410` do not escalate to `ixprobe`;
+  explicit `--adapter` options remain available for `sandwalk-fetch-exa`,
+  `sandwalk-fetch-firecrawl`, `sandwalk-fetch-jina`, `sandwalk-fetch-tavily`,
+  and browserless `sandwalk-fetch-scrim`)
 
 When a page requires user login or blocks headless browsers (for example
 returning HTTP `403` / `bot-challenge` or `login-wall`):

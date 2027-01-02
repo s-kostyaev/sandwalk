@@ -22,7 +22,12 @@ Remote PDFs use the same normalization path. arXiv snapshots prefer the
 structured HTML article for agents while always retaining the matching
 versioned PDF for readers, with PDF-to-Docling fallback when HTML fails its
 quality gate. The default web dispatcher paces same-host requests, enforces HTTP `429` host
-cooldowns without escalating `429`/`404`/`410` to a browser, and falls back
+cooldowns without escalating `429`/`404`/`410` to a browser, tries the native
+OCaml domain-API adapter (`sandwalk-fetch-domain-api`) first for GitHub
+text blobs/READMEs/issues/PRs (optional `GITHUB_TOKEN`), Wikipedia REST
+articles, Hacker News items, and Stack Exchange questions/answers (with
+transparent fallback to HTML/browser fetching and `SANDWALK_DOMAIN_API=0`
+opt-out), and falls back
 directly to [`ixprobe`](https://github.com/s-kostyaev/ixprobe) (native OCaml
 CDP over system Chrome/Chromium/Brave) for JavaScript application shells, bot
 challenges, and other non-PDF transport failures (recording a short host

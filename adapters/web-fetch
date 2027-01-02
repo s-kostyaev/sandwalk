@@ -213,6 +213,8 @@ case "$url_lower" in
   *.pdf) is_pdf_url=1 ;;
 esac
 
+domain_api_attempt="$output_directory/.domain-api-attempt"
+domain_api_error="$output_directory/.domain-api-error"
 curl_attempt="$output_directory/.curl-attempt"
 browser_attempt="$output_directory/.browser-attempt"
 curl_error="$output_directory/.curl-error"
@@ -227,8 +229,9 @@ compact_file() {
 }
 
 cleanup_temp() {
-  rm -rf "$curl_attempt" "$browser_attempt"
-  rm -f "$curl_error" "$browser_error" \
+  rm -rf "$domain_api_attempt" "$curl_attempt" "$browser_attempt"
+  rm -f "$domain_api_error" "$curl_error" "$browser_error" \
+    "$output_directory/.domain-api-result" \
     "$output_directory/.curl-result" \
     "$output_directory/.browser-result" \
     "$output_directory/manifest.json.tmp"
@@ -331,6 +334,15 @@ finally:
     except OSError:
         pass
 PY
+}
+
+publish_domain_api_result() {
+  for artifact in "$domain_api_attempt"/*; do mv "$artifact" "$output_directory/"; done
+  cleanup_temp
+  jq -nc --arg protocol "sandwalk.fetch-result.v1" \
+    --arg manifest "$output_directory/manifest.json" \
+    '{protocol: $protocol, manifest: $manifest}'
+  exit 0
 }
 
 publish_curl_result() {
@@ -602,6 +614,34 @@ PY
     fallback_reason=primary-adapter-failed
   fi
 }
+
+# Try fast native domain-API adapter (GitHub, Wikipedia, Hacker News,
+# Stack Exchange) before host-js-hint / curl-pandoc unless opted out.
+if [ "${SANDWALK_DOMAIN_API:-1}" != "0" ]; then
+  mkdir -p "$domain_api_attempt"
+  domain_api_request=$(printf '%s' "$request" | jq --arg output "$domain_api_attempt" '.output_directory = $output')
+  domain_api_status=0
+  if printf '%s' "$domain_api_request" | sandwalk-fetch-domain-api >"$output_directory/.domain-api-result" 2>"$domain_api_error"
+  then
+    publish_domain_api_result
+  else
+    domain_api_status=$?
+    case "$domain_api_status" in
+      64)
+        [ -s "$domain_api_error" ] && cat "$domain_api_error" >&2
+        exit 64
+        ;;
+      67|68|126|127)
+        rm -rf "$domain_api_attempt"
+        rm -f "$domain_api_error" "$output_directory/.domain-api-result"
+        ;;
+      *)
+        [ -s "$domain_api_error" ] && cat "$domain_api_error" >&2
+        exit "$domain_api_status"
+        ;;
+    esac
+  fi
+fi
 
 # If a host JS-shell hint is active for a non-PDF URL and ixprobe is present,
 # try ixprobe directly first. If ixprobe turns out to be unavailable, clear the

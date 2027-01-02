@@ -622,7 +622,22 @@ contacting a host, it checks a per-host state file under
 `~/.cache/sandwalk/host-state` on Linux): active HTTP `429` cooldowns fail fast
 (exit `75`, target domain) without touching the network, and same-host requests
 are paced by at least `SANDWALK_HOST_MIN_INTERVAL_MS` (default `500`, `0`
-disables). It first runs the curl connector because server-provided Markdown,
+disables). Unless `--browser-session <slug>`, `--headed`, or
+`SANDWALK_DOMAIN_API=0` is set, `sandwalk-fetch-web` first invokes the native
+OCaml domain-API adapter (`sandwalk-fetch-domain-api`, built on the pure
+`sandwalk.domain_api` library) for four official public APIs: GitHub text blobs,
+repository READMEs, and issues/PRs (with optional `GITHUB_TOKEN`, redacted from
+retained artifacts and diagnostics), Wikipedia REST HTML articles (excluding
+non-article MediaWiki namespaces while preserving article titles containing
+colons), Hacker News Algolia item trees (bounded in depth and comment count),
+and Stack Exchange questions/answers (normalized with Pandoc and
+`sandwalk-web-html-filter.lua`). Unmatched URLs exit `67` immediately without
+network I/O, and API or binary-blob fallbacks exit `68` so `sandwalk-fetch-web`
+continues transparently to its static/browser pipeline; endpoint origins can be
+overridden via `SANDWALK_GITHUB_API_ENDPOINT`, `SANDWALK_GITHUB_RAW_ENDPOINT`,
+`SANDWALK_WIKIPEDIA_ENDPOINT`, `SANDWALK_HN_API_ENDPOINT`, and
+`SANDWALK_STACKEXCHANGE_ENDPOINT`. Otherwise, it runs the curl connector because
+server-provided Markdown,
 static HTML, and PDFs are cheaper and preserve a response closer to the
 publisher's transport. It publishes that result directly when the normalized
 document contains semantic content. HTTP `429` (rate-limited), `404`, and `410`

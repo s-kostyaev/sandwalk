@@ -17,7 +17,12 @@ Optional API-backed web search adapters can be selected with `--adapter` or
 
 The default web fetch dispatcher (`sandwalk-fetch-web`) paces same-host
 requests (`SANDWALK_HOST_MIN_INTERVAL_MS`, default `500`), enforces HTTP `429`
-host cooldowns (`SANDWALK_HOST_COOLDOWN_MAX_SECONDS`, default `120`), and does
+host cooldowns (`SANDWALK_HOST_COOLDOWN_MAX_SECONDS`, default `120`), tries
+the native OCaml `sandwalk-fetch-domain-api` fast path first for GitHub text
+blobs/READMEs/issues/PRs (optional `GITHUB_TOKEN`), Wikipedia REST articles,
+Hacker News items, and Stack Exchange questions/answers (disable with
+`SANDWALK_DOMAIN_API=0`, transparent fallback on unmatched URLs or API errors),
+and does
 not escalate HTTP `429`, `404`, or `410` to `ixprobe`. After a successful
 `html-application-shell` or `javascript-required` fallback to `ixprobe`, it
 caches a short host JS-shell hint (`SANDWALK_HOST_JS_HINT_TTL_SECONDS`, default

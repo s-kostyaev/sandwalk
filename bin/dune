@@ -29,3 +29,20 @@
   sandwalk_runtime)
  (preprocess
   (pps ppx_jane)))
+
+(executable
+ (name domain_api_fetch)
+ (public_name sandwalk-fetch-domain-api)
+ (modules domain_api_fetch)
+ (libraries
+  core
+  core_unix
+  async
+  async_unix
+  yojson
+  sandwalk_core
+  sandwalk_domain_api
+  sandwalk_protocol
+  sandwalk_runtime)
+ (preprocess
+  (pps ppx_jane)))
