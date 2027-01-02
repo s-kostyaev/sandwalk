@@ -112,8 +112,8 @@ archive bundles `sandwalk`, `swq`, all `sandwalk-*` adapter scripts, and the
 portable agent skills under `share/sandwalk/skills/`:
 
 ```console
-tar -xzf sandwalk-v0.10.2-darwin-arm64.tar.gz
-cp sandwalk-v0.10.2-darwin-arm64/bin/* /usr/local/bin/
+tar -xzf sandwalk-v0.11.0-darwin-arm64.tar.gz
+cp sandwalk-v0.11.0-darwin-arm64/bin/* /usr/local/bin/
 ```
 
 ### Build from source (opam)
@@ -121,7 +121,7 @@ cp sandwalk-v0.10.2-darwin-arm64/bin/* /usr/local/bin/
 The latest release can also be installed from its Git tag with opam:
 
 ```console
-opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.10.2
+opam pin add sandwalk https://github.com/s-kostyaev/sandwalk.git#v0.11.0
 ```
 
 Install only the runtime tools needed by the source and export adapters you

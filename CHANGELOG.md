@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 0.11.0 — 2027-01-02
+
+### Anti-block fetch/search adapters, stateless `swq` URL cache, and native OCaml domain API fast path
+
+- Add native OCaml executable `sandwalk-fetch-domain-api` (`lib/domain_api/` +
+  `bin/domain_api_fetch.ml`) wired ahead of `curl-pandoc` in `web-fetch` for
+  official public APIs: GitHub (`blob`, repo `README`, `issues`/`pull`),
+  Wikipedia REST HTML (excluding non-article namespaces and revision/view
+  queries), Stack Exchange API v2.3, and Hacker News Algolia API, with instant
+  unmatched exit `67`, transparent API fallback exit `68`, and
+  `SANDWALK_DOMAIN_API=0` opt-out.
+- Harden `adapters/web-fetch` to stop escalating HTTP `429`/`404`/`410` from
+  `curl` to `ixprobe`, add portable `flock`-guarded per-host pacing,
+  `Retry-After` cooldowns, and short-lived JS-shell hints (excluding `.pdf`).
+- Add remote search and fetch API adapters: `sandwalk-search-brave` (`web` +
+  `llm-context`), `sandwalk-search-kagi`, `sandwalk-search-firecrawl`,
+  `sandwalk-fetch-exa` (`/contents`), `sandwalk-fetch-firecrawl` (`/v2/scrape`),
+  `sandwalk-fetch-jina` (`r.jina.ai`, anonymous or authenticated), and
+  `sandwalk-fetch-tavily` (`/extract`), with redirect refusal and recursive
+  secret redaction.
+- Add opt-out TTL URL cache (`--no-cache`, `--cache-ttl`, `SWQ_CACHE_TTL`) to
+  stateless `swq fetch` (strictly isolated from `--out-dir` and `sandwalk`
+  workspace snapshots).
+- Bump managed SearXNG pinned multi-arch image digest to `2027.1.2-010a6fd67`
+  and add client-side search pacing (`SANDWALK_SEARXNG_MIN_INTERVAL_MS`).
+- Synchronize `sandwalk-fetch-ixprobe` manifest locale/timezone with `ixprobe`
+  `v0.3.2`, extend AST purity rules to `lib/domain_api/`, and update `DESIGN.md`,
+  `README.md`, and bundled `swq` / `deep-research` skills.
+
+## 0.10.2 — 2026-12-28
+
+- Release packaging workflow and standalone binary distribution fixes.
+
 ## 0.10.1 — 2026-12-28
 
 ### Direct `curl-pandoc → ixprobe` default web-fetch chain

@@ -1,2 +1,2 @@
   $ sandwalk about
-  {"ok":true,"result":{"name":"sandwalk","version":"0.10.2"}}
+  {"ok":true,"result":{"name":"sandwalk","version":"0.11.0"}}

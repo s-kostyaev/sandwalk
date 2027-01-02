@@ -33,6 +33,7 @@ tar -xzf "$archive" -C "$tmp"
 pkg="${tmp}/sandwalk-${tag}-${platform}-${arch}"
 test -x "${pkg}/bin/sandwalk"
 test -x "${pkg}/bin/swq"
+test -x "${pkg}/bin/sandwalk-fetch-domain-api"
 test -x "${pkg}/bin/sandwalk-fetch-web"
 test -f "${pkg}/share/sandwalk/skills/deep-research/SKILL.md"
 test -f "${pkg}/share/sandwalk/skills/swq/SKILL.md"
@@ -40,7 +41,7 @@ test -f "${pkg}/share/sandwalk/skills/swq/SKILL.md"
 "${pkg}/bin/swq" -version >/dev/null
 
 if [[ "${CI:-}" == "true" && "$platform" == "darwin" ]]; then
-  for b in "${pkg}/bin/sandwalk" "${pkg}/bin/swq"; do
+  for b in "${pkg}/bin/sandwalk" "${pkg}/bin/swq" "${pkg}/bin/sandwalk-fetch-domain-api"; do
     if otool -L "$b" | grep -E 'homebrew|opt/local'; then
       echo "ERROR: macOS release binary $b must not depend on non-system dylibs" >&2
       exit 1
