@@ -96,7 +96,7 @@ with `rg -n`, then read only bounded line ranges around matches. Do not run
 Read [references/retrieval-adapters.md](references/retrieval-adapters.md) when
 working with specialized source adapters:
 
-- [Web search and fetch adapters](references/retrieval-adapters.md#web-search-and-fetch-adapters) (SearXNG pacing, Exa/Brave/Tavily/Serper, web-fetch cooldowns & JS hints, Exa Contents).
+- [Web search and fetch adapters](references/retrieval-adapters.md#web-search-and-fetch-adapters) (SearXNG pacing, Exa/Brave/Tavily/Serper/Firecrawl/Kagi, web-fetch cooldowns & JS hints, Exa/Firecrawl/Jina/Tavily fetch).
 - [GNU Info manuals](references/retrieval-adapters.md#gnu-info-manuals) (`sandwalk-search-texiq`, `info://texiq/`).
 - [Local documents, PDFs, and arXiv](references/retrieval-adapters.md#local-documents-pdfs-and-arxiv) (`--source-root`, `ugrep+`, Docling).
 - [Visual page capture](references/retrieval-adapters.md#visual-page-capture) (`sandwalk visual create` for diagrams/layout).

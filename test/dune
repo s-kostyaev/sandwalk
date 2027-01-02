@@ -16,6 +16,8 @@
   ../adapters/brave-search
   ../adapters/tavily-search
   ../adapters/serper-search
+  ../adapters/firecrawl-search
+  ../adapters/kagi-search
   ../adapters/ugrep-search
   ../adapters/texiq-search
   ../adapters/qmd-index
@@ -23,6 +25,9 @@
   ../adapters/web-fetch
   ../adapters/curl-pandoc-fetch
   ../adapters/exa-fetch
+  ../adapters/firecrawl-fetch
+  ../adapters/jina-fetch
+  ../adapters/tavily-fetch
   ../adapters/scrim-fetch
   ../adapters/scrim-render
   ../adapters/ixprobe-fetch

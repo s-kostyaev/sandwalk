@@ -31,7 +31,8 @@ HTTP-error pages are rejected. Passing `--browser-session <slug>` or `--headed`
 routes directly to `ixprobe` for persistent logins (via `ixprobe handoff`) or
 bot-sensitive pages. Lightweight `scrim` rendering remains available as an
 explicit `--adapter sandwalk-fetch-scrim` option for browserless environments,
-and `sandwalk-fetch-exa` provides an explicit Exa Contents API fetch option.
+and `sandwalk-fetch-exa`, `sandwalk-fetch-firecrawl`, `sandwalk-fetch-jina`,
+and `sandwalk-fetch-tavily` provide explicit remote API fetch options.
 YouTube snapshots use real source chapters when present and
 otherwise retain a flat timestamped `transcript.txt`; the latter is never
 disguised as Markdown. The YouTube adapter requires `yt-dlp` and downloads
@@ -60,6 +61,7 @@ swq fetch "https://example.org/article"
 `EXA_API_KEY` and optional `SANDWALK_EXA_TYPE`, default `auto`),
 `sandwalk-search-brave` (with `BRAVE_API_KEY` and optional `SANDWALK_BRAVE_MODE`:
 `web` or `llm-context`), `sandwalk-search-tavily`, `sandwalk-search-serper`,
+`sandwalk-search-firecrawl`, `sandwalk-search-kagi`,
 `sandwalk-search-ddgr`, `sandwalk-search-texiq`, `--source-root` (`ugrep+`),
 and `--source-index` (`qmd`). `swq fetch` validates the fetched manifest and
 SHA-256, caches default (non-`--out-dir`) fetches with a 30-minute TTL
@@ -145,13 +147,21 @@ type is used:
 - `ddgr` for the explicit fallback web-search adapter. Sandwalk does not fall
   back to ddgr automatically when SearXNG fails.
 - Optional API-backed web-search adapters (`sandwalk-search-exa`,
-  `sandwalk-search-brave`, `sandwalk-search-tavily`, and
-  `sandwalk-search-serper`), requiring `EXA_API_KEY`, `BRAVE_API_KEY`,
-  `TAVILY_API_KEY`, or `SERPER_API_KEY` respectively. Select one per call with
-  `--adapter` or make it the default web-search adapter for `sandwalk search`
-  and `sandwalk apply` by setting `SANDWALK_SEARCH_ADAPTER`. Optional API-backed
-  web fetching is also available via `--adapter sandwalk-fetch-exa`
-  (`EXA_API_KEY`, optional `SANDWALK_EXA_LIVECRAWL`, default `fallback`).
+  `sandwalk-search-brave`, `sandwalk-search-tavily`, `sandwalk-search-serper`,
+  `sandwalk-search-firecrawl`, and `sandwalk-search-kagi`), requiring
+  `EXA_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `SERPER_API_KEY`,
+  `FIRECRAWL_API_KEY` (optional for a custom self-hosted
+  `SANDWALK_FIRECRAWL_ENDPOINT`), or `KAGI_API_KEY` respectively. Select one
+  per call with `--adapter` or make it the default web-search adapter for
+  `sandwalk search` and `sandwalk apply` by setting `SANDWALK_SEARCH_ADAPTER`.
+  Optional API-backed web fetching is also available via
+  `--adapter sandwalk-fetch-exa` (`EXA_API_KEY`, optional
+  `SANDWALK_EXA_LIVECRAWL`, default `fallback`),
+  `--adapter sandwalk-fetch-firecrawl` (`FIRECRAWL_API_KEY`, optional on custom
+  `SANDWALK_FIRECRAWL_ENDPOINT`), `--adapter sandwalk-fetch-jina` (works
+  anonymously or with optional `JINA_API_KEY`), and
+  `--adapter sandwalk-fetch-tavily` (`TAVILY_API_KEY`, optional
+  `SANDWALK_TAVILY_EXTRACT_DEPTH`: `basic` or `advanced`).
 - [`texiq`](https://github.com/s-kostyaev/texiq) for local GNU Info and active
   Emacs Info manuals. Search with `--adapter sandwalk-search-texiq`; matching
   `info://texiq/` hits select `sandwalk-fetch-texiq` automatically.

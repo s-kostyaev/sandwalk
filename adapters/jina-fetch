@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Sandwalk fetch adapter for the Jina Reader API (r.jina.ai)."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_ENDPOINT = "https://r.jina.ai"
+EXTRACTION_PROFILE = "jina-reader-markdown-v1"
+MAX_RESPONSE_BYTES = 10_485_760
+URL_RE = re.compile(r"^https?://")
+URL_BAD_CHARS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+HEADING_RE = re.compile(r"^#{1,6}[ \t]+\S")
+TARGET_HTTP_CODES = frozenset({400, 403, 404, 410, 422, 451})
+ENV_HTTP_CODES = frozenset({401, 402, 429})
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def fail(code: int, message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.exit(code)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def sanitize_detail(value: object, api_key: str, max_bytes: int = 200) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", value).strip()
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[redacted]")
+    return truncate_utf8(cleaned, max_bytes)
+
+
+def redact_secrets(obj: object, api_key: str) -> object:
+    if not api_key:
+        return obj
+    if isinstance(obj, str):
+        return obj.replace(api_key, "[redacted]")
+    if isinstance(obj, list):
+        return [redact_secrets(item, api_key) for item in obj]
+    if isinstance(obj, dict):
+        return {
+            (k.replace(api_key, "[redacted]") if isinstance(k, str) else k): redact_secrets(
+                v, api_key
+            )
+            for k, v in obj.items()
+        }
+    return obj
+
+
+def validate_origin(endpoint: str, label: str) -> urllib.parse.SplitResult:
+    if (
+        not endpoint
+        or len(endpoint.encode("utf-8")) > 512
+        or "\\" in endpoint
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in endpoint)
+    ):
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    try:
+        parsed = urllib.parse.urlsplit(endpoint)
+        port = parsed.port
+    except ValueError:
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and not (1 <= port <= 65535))
+    ):
+        fail(64, f"{label} endpoint must be an HTTP(S) origin")
+    return parsed
+
+
+def is_jina_error_code(code: int) -> bool:
+    return code >= 400 and not (20000 <= code < 30000)
+
+
+def classify_jina_exit(code: int) -> int:
+    http_equiv = code // 100 if 10000 <= code < 60000 else code
+    if http_equiv in ENV_HTTP_CODES or http_equiv >= 500:
+        return 69
+    if http_equiv in TARGET_HTTP_CODES:
+        return 65
+    return 69
+
+
+def is_valid_http_url(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    stripped = value.strip()
+    if not stripped or len(stripped.encode("utf-8")) > 2048:
+        return False
+    if not URL_RE.match(stripped) or URL_BAD_CHARS_RE.search(stripped):
+        return False
+    return True
+
+
+def parse_request() -> tuple[str, Path]:
+    try:
+        payload = json.loads(sys.stdin.read())
+    except Exception:
+        fail(64, "invalid fetch request JSON")
+    if not isinstance(payload, dict):
+        fail(64, "fetch request must be a JSON object")
+    if payload.get("protocol") != "sandwalk.fetch.v1":
+        fail(64, "unsupported fetch protocol")
+    url = payload.get("url")
+    if not is_valid_http_url(url):
+        fail(64, "fetch URL must use HTTP or HTTPS without whitespace or control characters")
+    output_dir = payload.get("output_directory")
+    if not isinstance(output_dir, str) or not output_dir.strip():
+        fail(64, "fetch output directory must not be empty")
+    return url.strip(), Path(output_dir)
+
+
+def run_mq(args: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["mq", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except FileNotFoundError:
+        fail(69, "mq is unavailable; install mq")
+    except subprocess.TimeoutExpired:
+        fail(75, "mq queryability check timed out")
+
+
+def clean_title(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", value).strip()
+    return truncate_utf8(cleaned, 500)
+
+
+def normalize_markdown(text: str, title: str) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return ""
+    first_nonempty = ""
+    for line in normalized.splitlines():
+        stripped = line.strip()
+        if stripped:
+            first_nonempty = stripped
+            break
+    if title and not HEADING_RE.match(first_nonempty):
+        return f"# {title}\n\n{normalized}\n"
+    return f"{normalized}\n"
+
+
+def handle_http_error(exc: urllib.error.HTTPError, api_key: str) -> None:
+    http_code = exc.code
+    detail = ""
+    try:
+        raw_err = exc.read(MAX_RESPONSE_BYTES)
+    except Exception:
+        raw_err = b""
+    finally:
+        exc.close()
+    if raw_err:
+        try:
+            err_data = json.loads(raw_err.decode("utf-8"))
+        except Exception:
+            err_data = None
+        if isinstance(err_data, dict):
+            detail = sanitize_detail(
+                err_data.get("message")
+                or err_data.get("readableMessage")
+                or err_data.get("name")
+                or "",
+                api_key,
+            )
+    exit_code = classify_jina_exit(http_code)
+    if detail:
+        fail(exit_code, f"Jina Reader API request failed with HTTP {http_code}: {detail}")
+    fail(exit_code, f"Jina Reader API request failed with HTTP {http_code}")
+
+
+def main() -> None:
+    api_key = os.environ.get("JINA_API_KEY", "").strip()
+    endpoint = os.environ.get("SANDWALK_JINA_ENDPOINT", "").strip() or DEFAULT_ENDPOINT
+    validate_origin(endpoint, "Jina")
+
+    url, output_dir = parse_request()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_dir / "manifest.json"
+    manifest_tmp = output_dir / "manifest.json.tmp"
+    original_path = output_dir / "original.json"
+    document_path = output_dir / "document.md"
+    for stale in (manifest_path, manifest_tmp):
+        try:
+            stale.unlink()
+        except FileNotFoundError:
+            pass
+
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "sandwalk-fetch-jina/1",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    encoded_target = urllib.parse.quote(url, safe=":/?[]@!$&'()*+,;=%-._~")
+    req = urllib.request.Request(
+        f"{endpoint}/{encoded_target}",
+        headers=headers,
+        method="GET",
+    )
+    opener = urllib.request.build_opener(NoRedirectHandler)
+    try:
+        with opener.open(req, timeout=60) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        handle_http_error(exc, api_key)
+    except Exception:
+        fail(69, "Jina Reader API request failed")
+
+    if len(raw) > MAX_RESPONSE_BYTES:
+        fail(69, "Jina Reader API response exceeds 10 MiB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        fail(69, "invalid Jina Reader API JSON response")
+    if not isinstance(data, dict):
+        fail(69, "invalid Jina Reader API response shape")
+
+    code = data.get("code")
+    if isinstance(code, int) and not isinstance(code, bool) and is_jina_error_code(code):
+        detail = sanitize_detail(
+            data.get("message") or data.get("readableMessage") or data.get("name") or "",
+            api_key,
+        )
+        exit_code = classify_jina_exit(code)
+        if detail:
+            fail(exit_code, f"Jina Reader failed with HTTP {code}: {detail}")
+        fail(exit_code, f"Jina Reader failed with HTTP {code}")
+
+    status = data.get("status")
+    if isinstance(status, int) and not isinstance(status, bool) and is_jina_error_code(status):
+        detail = sanitize_detail(
+            data.get("message") or data.get("readableMessage") or data.get("name") or "",
+            api_key,
+        )
+        exit_code = classify_jina_exit(status)
+        if detail:
+            fail(exit_code, f"Jina Reader failed with status {status}: {detail}")
+        fail(exit_code, f"Jina Reader failed with status {status}")
+
+    payload = data.get("data")
+    if not isinstance(payload, dict):
+        fail(69, "invalid Jina Reader API data payload")
+
+    raw_content = payload.get("content")
+    if not isinstance(raw_content, str) or not raw_content.strip():
+        fail(65, "Jina Reader returned empty document content")
+
+    title = clean_title(payload.get("title"))
+    markdown = normalize_markdown(raw_content, title)
+    if not markdown.strip():
+        fail(65, "Jina Reader produced an empty Markdown document")
+
+    final_url = url
+    returned_url = payload.get("url")
+    if is_valid_http_url(returned_url):
+        final_url = returned_url.strip()
+
+    sanitized_data = redact_secrets(data, api_key)
+    sanitized_json = (
+        json.dumps(sanitized_data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    original_path.write_bytes(sanitized_json)
+
+    markdown_bytes = markdown.encode("utf-8")
+    document_path.write_bytes(markdown_bytes)
+
+    mq_check = run_mq([str(document_path), ".tree"])
+    if mq_check.returncode != 0:
+        fail(65, "Jina Reader document failed mq queryability check")
+
+    mq_ver_proc = run_mq(["--version"])
+    mq_version = (
+        mq_ver_proc.stdout.splitlines()[0].strip()
+        if mq_ver_proc.returncode == 0 and mq_ver_proc.stdout.strip()
+        else "unknown"
+    )
+
+    input_sha256 = sha256_bytes(sanitized_json)
+    markdown_sha256 = sha256_bytes(markdown_bytes)
+    config_sha256 = sha256_bytes(
+        f"jina-reader\n{endpoint}\n{bool(api_key)}\n{EXTRACTION_PROFILE}\n".encode("utf-8")
+    )
+
+    manifest = {
+        "protocol": "sandwalk.fetch-manifest.v1",
+        "adapter": {
+            "name": "jina-reader",
+            "protocol_version": 1,
+            "extraction_profile": EXTRACTION_PROFILE,
+            "authenticated": bool(api_key),
+            "endpoint_origin": endpoint,
+            "mq_version": mq_version,
+        },
+        "requested_url": url,
+        "final_url": final_url,
+        "document_media_type": "text/markdown",
+        "hashes": {
+            "input_sha256": input_sha256,
+            "normalized_document_sha256": markdown_sha256,
+            "sanitized_configuration_sha256": config_sha256,
+        },
+        "artifacts": {
+            "document": "document.md",
+            "original": "original.json",
+        },
+        "queryability_check": {
+            "tool": "mq",
+            "query": ".tree",
+            "ok": True,
+        },
+    }
+    manifest_tmp.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    os.replace(manifest_tmp, manifest_path)
+
+    result = {
+        "protocol": "sandwalk.fetch-result.v1",
+        "manifest": str(manifest_path),
+    }
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()

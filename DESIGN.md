@@ -385,18 +385,34 @@ requests (`SANDWALK_SEARXNG_MIN_INTERVAL_MS`, default `1000`, `0` disables)
 using a file-locked timestamp guard to avoid hammering upstream engines.
 
 Optional API-backed web search connectors (`sandwalk-search-exa`,
-`sandwalk-search-brave`, `sandwalk-search-tavily`, and `sandwalk-search-serper`)
-implement the same `sandwalk.search.v1` / `sandwalk.search-results.v1` protocol
-using `EXA_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, or `SERPER_API_KEY`
-from the process environment. `sandwalk-search-brave` supports both `web`
-(default) and `llm-context` modes via `SANDWALK_BRAVE_MODE`. They record only
-sanitized non-secret provenance (`name`, `protocol_version`, optional `mode`,
-and `endpoint_origin`).
+`sandwalk-search-brave`, `sandwalk-search-tavily`, `sandwalk-search-serper`,
+`sandwalk-search-firecrawl`, and `sandwalk-search-kagi`) implement the same
+`sandwalk.search.v1` / `sandwalk.search-results.v1` protocol using
+`EXA_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `SERPER_API_KEY`,
+`FIRECRAWL_API_KEY` (optional when a custom `SANDWALK_FIRECRAWL_ENDPOINT` is
+configured for self-hosted Firecrawl), or `KAGI_API_KEY` from the process
+environment. `sandwalk-search-brave` supports both `web` (default) and
+`llm-context` modes via `SANDWALK_BRAVE_MODE`. They record only sanitized
+non-secret provenance (`name`, `protocol_version`, optional `mode`, and
+`endpoint_origin`).
 
-Optional API-backed web fetching is available explicitly via
-`sandwalk-fetch-exa` (using `EXA_API_KEY`, optional `SANDWALK_EXA_ENDPOINT`,
-and `SANDWALK_EXA_LIVECRAWL`, defaulting to `fallback`). It calls Exa's
-`/contents` endpoint, retains the sanitized JSON response as `original.json`,
+Optional API-backed web fetching is available explicitly via:
+
+- `sandwalk-fetch-exa` (using `EXA_API_KEY`, optional `SANDWALK_EXA_ENDPOINT`,
+  and `SANDWALK_EXA_LIVECRAWL`, defaulting to `fallback`), calling Exa's
+  `/contents` endpoint;
+- `sandwalk-fetch-firecrawl` (using `FIRECRAWL_API_KEY` for the default cloud
+  origin, optional on custom `SANDWALK_FIRECRAWL_ENDPOINT`), calling
+  Firecrawl's `/v2/scrape` endpoint;
+- `sandwalk-fetch-jina` (using optional `JINA_API_KEY` and optional
+  `SANDWALK_JINA_ENDPOINT`, defaulting to `https://r.jina.ai`), calling Jina
+  Reader in JSON mode (works anonymously on the free tier or authenticated when
+  `JINA_API_KEY` is set);
+- `sandwalk-fetch-tavily` (using `TAVILY_API_KEY`, optional
+  `SANDWALK_TAVILY_ENDPOINT`, and `SANDWALK_TAVILY_EXTRACT_DEPTH`: `basic`
+  default or `advanced`), calling Tavily's `/extract` endpoint.
+
+Each retains its sanitized non-secret JSON response as `original.json`,
 publishes `mq`-validated `document.md` (`text/markdown`), and emits a standard
 `sandwalk.fetch-manifest.v1` manifest.
 
