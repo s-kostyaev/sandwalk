@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.1 — 2027-01-02
+
+- Replace `Sqlite3.column_is_null` (requires `sqlite3 >= 5.4.0`) with a local
+  `Sqlite3.Data.NULL` helper so `sandwalk` builds cleanly against `sqlite3 5.3.x`
+  on macOS release runners.
+
 ## 0.11.0 — 2027-01-02
 
 ### Anti-block fetch/search adapters, stateless `swq` URL cache, and native OCaml domain API fast path

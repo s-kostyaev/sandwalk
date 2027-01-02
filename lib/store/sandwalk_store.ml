@@ -842,6 +842,12 @@ let bind_text database statement index value =
   check database (Sqlite3.bind_text statement index value)
 ;;
 
+let column_is_null statement column =
+  match Sqlite3.column statement column with
+  | Sqlite3.Data.NULL -> true
+  | _ -> false
+;;
+
 let step_done database statement =
   match Sqlite3.step statement with
   | Sqlite3.Rc.DONE -> Ok ()
@@ -1953,7 +1959,7 @@ let query_plan_validation database =
       | Sqlite3.Rc.ROW ->
         Ok
           ( Sqlite3.column_int statement 0
-          , if Sqlite3.column_is_null statement 1
+          , if column_is_null statement 1
             then None
             else Some (Sqlite3.column_int statement 1) )
       | Sqlite3.Rc.DONE ->
@@ -1989,7 +1995,7 @@ WHERE singleton = 1
       match Sqlite3.step statement with
       | Sqlite3.Rc.ROW ->
         let optional_int column =
-          if Sqlite3.column_is_null statement column
+          if column_is_null statement column
           then None
           else Some (Sqlite3.column_int statement column)
         in
@@ -3326,7 +3332,7 @@ WHERE step_key = ?1
           |> Result.of_option ~error:(Error.Invalid_step_state state_text)
         in
         let active_claim_id =
-          if Sqlite3.column_is_null statement 1
+          if column_is_null statement 1
           then None
           else Some (Sqlite3.column_text statement 1)
         in
@@ -4644,7 +4650,7 @@ WHERE s.snapshot_ref = ?1
                 let%bind () = bind_text database statement 1 reference in
                 match Sqlite3.step statement with
                 | Sqlite3.Rc.ROW ->
-                  if Sqlite3.column_is_null statement 0
+                  if column_is_null statement 0
                   then Error (Error.Candidate_not_owned_by_claim reference)
                   else Ok (Sqlite3.column_text statement 0)
                 | Sqlite3.Rc.DONE ->
@@ -5214,7 +5220,7 @@ WHERE c.claim_id = ?1
           |> Result.of_option ~error:(Error.Invalid_step_state state_text)
         in
         let active_claim_id =
-          if Sqlite3.column_is_null statement 2
+          if column_is_null statement 2
           then None
           else Some (Sqlite3.column_text statement 2)
         in
@@ -6243,7 +6249,7 @@ WHERE snapshot_ref = ?1
               match Sqlite3.step statement with
               | Sqlite3.Rc.ROW ->
                 let owner_text =
-                  if Sqlite3.column_is_null statement 2
+                  if column_is_null statement 2
                   then None
                   else Some (Sqlite3.column_text statement 2)
                 in
@@ -6369,7 +6375,7 @@ WHERE s.snapshot_ref = ?1
                 ~f:(fun statement ->
                   let%bind () = bind_text database statement 1 snapshot_reference in
                   match Sqlite3.step statement with
-                  | Sqlite3.Rc.ROW when not (Sqlite3.column_is_null statement 0) ->
+                  | Sqlite3.Rc.ROW when not (column_is_null statement 0) ->
                     Ok (Sqlite3.column_text statement 0)
                   | Sqlite3.Rc.ROW -> Error (Error.Snapshot_not_owned_by_claim snapshot_reference)
                   | Sqlite3.Rc.DONE -> Error (Error.Snapshot_not_found snapshot_reference)
